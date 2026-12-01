@@ -1,7 +1,9 @@
 """主窗口：拖拽 → 扫描 → 左栏分组列表 + 按钮矩阵 + A/B 双区。"""
 from __future__ import annotations
 
+import atexit
 import os
+import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QSettings, Qt, QTimer, QThread, QUrl, Signal
@@ -33,6 +35,11 @@ from .ui.drop_zone import DropZone
 from .ui.export_dialog import ExportDialog      # M45：导出弹窗
 from .ui.export_worker import BatchExportWorker, ExportWorker      # M45：导出后台线程
 from .ui.grid_view import GridView
+from .ui.ad_matrix import StatsCard   # M44.3：右栏「帧数账目」（取代悬浮 HUD）
+from .ui.inspector import INSPECTOR_DEFAULT_WIDTH, Inspector   # M44.2a：右栏检查器
+
+# M44.2b：A 区胶片条默认高度（标题行 + 一排约 110px 高的缩略图）
+STRIP_DEFAULT_H = 190
 from .ui.part_list import PartList
 from .ui.template_editor import TemplateEditorDialog
 
@@ -154,6 +161,22 @@ class MainWindow(QMainWindow):
             self._last_folder = Path(saved_folder)
 
         self._build_ui()
+        # M44.2a 兜底：程序退出时一定停掉所有后台线程。
+        # closeEvent 里已经会停，但如果窗口没被 close()（很多测试脚本、或程序被直接结束），
+        # Python 退出时线程还在跑，Qt 会报「QThread: Destroyed while thread is still running」
+        # 并强制崩溃（测试断言全过却显示失败，偶发）。atexit 会在 Python 退出前执行。
+        # 用 weakref（弱引用）：只是「记得」这个窗口，不会因此让窗口一直占着内存不释放。
+        _ref = weakref.ref(self)
+
+        def _stop_on_exit() -> None:
+            win = _ref()
+            if win is None:
+                return                      # 窗口早已被释放，没什么要停的
+            try:
+                win._shutdown_workers()
+            except Exception:               # 退出阶段 Qt 对象可能已被销毁，忽略即可
+                pass
+        atexit.register(_stop_on_exit)
         self._load_quick_folders()                          # M30：恢复快捷文件夹 chips
         self.part_list.set_fills_check(self._fills_check)   # 启动时同步左栏橙点开关
         self.part_list.set_template(self._tpl)              # 分类 chips 顺序来源
@@ -161,19 +184,25 @@ class MainWindow(QMainWindow):
             self.matrix.set_template(self._tpl)
             self.anim_view.set_available_dirs(set(self._tpl.directions))
         self.statusBar().showMessage("就绪 · 拖入文件夹开始")
-        # 恢复 HUD 信息面板开关（M32，默认开）
-        self.anim_view.set_hud_visible(
+        # 恢复「帧数账目」区块的展开/折叠（M32 起叫 HUD 开关，M44.3 起变成右栏区块；沿用 hud/visible 设置名）
+        self._stats_section.set_expanded(
             bool(self._settings.value("hud/visible", True, type=bool)))
         # 恢复显示层面板开关（M36.2，默认开）
         self.anim_view.set_layer_panel_visible(
             bool(self._settings.value("display/layer_panel", True, type=bool)))
+        self._layer_section.set_expanded(self.anim_view._layer_btn.isChecked())   # M44.2a
         # 恢复 A区「原图/自适应」模式
         # M44.1 修复：Windows 注册表把布尔值存成字符串 "true"/"false"，
         # 旧写法 bool("false") 结果是 True → 只要保存过一次，重启后总是自适应。
         # 加 type=bool 让 QSettings 自己正确转换。
+        # M44.2b：多了「胶片」模式。规则：
+        #   - grid/fit_mode 为真 → 自适应（兼容旧版本的记忆）
+        #   - 否则看 grid/mode（"orig" 原图 / "strip" 胶片）
+        #   - 都没有（第一次用）→ 胶片（新布局下 A 区在舞台下方，胶片最合适）
         saved_fit = bool(self._settings.value("grid/fit_mode", False, type=bool))
-        if saved_fit:
-            self.grid_view._mode_btn.setChecked(True)    # 两段式按钮互斥，原图会自动弹起
+        saved_mode = self._settings.value("grid/mode", "", type=str)
+        mode = "fit" if saved_fit else (saved_mode if saved_mode in ("orig", "strip") else "strip")
+        self.grid_view.set_mode(mode)                # 启动恢复：不发信号，不改刚恢复好的高度
         # 重启恢复：自动重新扫描上次拖入的目录
         if self._last_folder is not None and self._tpl is not None:
             self._on_folder_dropped(self._last_folder)
@@ -204,28 +233,28 @@ class MainWindow(QMainWindow):
         self.tpl_combo.addItems([t.name for t in self._templates])
         self.tpl_combo.currentIndexChanged.connect(self._on_template_changed)
         top.addWidget(self.tpl_combo)
-        self.edit_btn = QPushButton("✎ 编辑")
-        self.edit_btn.clicked.connect(self._on_edit_template)
-        top.addWidget(self.edit_btn)
-        self.new_btn = QPushButton("＋ 新建")
-        self.new_btn.clicked.connect(self._on_new_template)
-        top.addWidget(self.new_btn)
+        # M44.2c：顶栏瘦身——低频的「编辑模板 / 新建模板 / fills 检测」收进右边的 ⚙ 设置菜单，
+        # 顶栏只留「目录 + 模板」（极低频 / 偶尔才用的东西不该常驻占位置）
+        menu = self.drop.settings_menu
+        menu.addSeparator()
         # fills 警告检测开关：无 fills 部件的资源（NPC/翅膀/主角/坐骑等）可关闭降噪
-        self.fills_btn = QPushButton("🟠 fills 检测")
-        self.fills_btn.setCheckable(True)
-        self.fills_btn.setChecked(self._fills_check)
-        self.fills_btn.setToolTip(
+        self.fills_act = menu.addAction("🟠 fills 检测（缺 fills 时提示）")
+        self.fills_act.setCheckable(True)
+        self.fills_act.setChecked(self._fills_check)
+        self.fills_act.setToolTip(
             "fills 部件缺漏警示开关：\n"
             "开启 = 缺 fills 时左栏橙点 + 状态栏橙色提示\n"
             "关闭 = 不再提示（无 fills 部件的资源建议关闭）"
         )
-        self.fills_btn.setStyleSheet(
-            "QPushButton:checked { color: #E8A33D; border-color: #E8A33D; }"
-        )
-        self.fills_btn.toggled.connect(self._on_fills_check_toggled)
-        top.addWidget(self.fills_btn)
+        self.fills_act.toggled.connect(self._on_fills_check_toggled)
+        menu.addSeparator()
+        self.edit_tpl_act = menu.addAction("✎ 编辑当前模板…")
+        self.edit_tpl_act.triggered.connect(self._on_edit_template)
+        self.new_tpl_act = menu.addAction("＋ 新建模板…")
+        self.new_tpl_act.triggered.connect(self._on_new_template)
         # M34：固定画布对齐——A/B 区按原始渲染画布显示、角色不平移，
         # 「有无武器/不同部件组合」跨视图比对时角色位置纹丝不动
+        # M44.2c：按钮挪到 B 区舞台标题行（它只影响舞台和胶片的显示），创建后在 anim_view 就位后再放进去
         self.canvas_btn = QPushButton("📐 画布对齐")
         self.canvas_btn.setCheckable(True)
         self.canvas_btn.setChecked(self._canvas_align)
@@ -238,11 +267,12 @@ class MainWindow(QMainWindow):
         # M34.1：开启态金底深字（与 A 区「自适应」选中样式同规格）——
         # 深色主题下默认 checked 无任何视觉差异，用户反馈两态不易分辨
         self.canvas_btn.setStyleSheet(
+            "QPushButton { padding: 0 10px; font-size: 13px; }"
             "QPushButton:checked { color: #1E2023; background: #D4AF37;"
             " border-color: #D4AF37; font-weight: 600; }"
         )
+        self.canvas_btn.setFixedHeight(24)
         self.canvas_btn.toggled.connect(self._on_canvas_align_toggled)
-        top.addWidget(self.canvas_btn)
         root.addLayout(top)
 
         # 主体：左栏部件列表 | 右侧（按钮矩阵 + A/B 双区）
@@ -281,22 +311,62 @@ class MainWindow(QMainWindow):
         # 「显向」toggle → 画布 overlay 开关；overlay 方向点击 → 等同方向按钮点击
         self.matrix.overlay_toggled.connect(self.anim_view.set_dir_overlay_enabled)
         self.anim_view.direction_overlay_clicked.connect(self._on_direction_selected)
+        self.anim_view.add_stage_toggle(self.canvas_btn)   # M44.2c：「画布对齐」放到舞台标题行
+        self.anim_view.set_zoom(self._settings.value("display/zoom", "1", type=str))   # 恢复上次的缩放档位；第一次用默认 1×
+        self.anim_view.zoom_changed.connect(self._on_zoom_changed)
         self.anim_view.set_matrix_widget(self.matrix)
         self.anim_view.part_toggles_signal().connect(self._on_part_toggled)
         self.anim_view.fx_offset_changed.connect(self._on_fx_offset_changed)
         self.anim_view.fx_dressed_signal().connect(self._on_fx_dressed)  # M26 穿戴特效
         self.anim_view.wing_dressed_signal().connect(self._on_wing_dressed)  # M28 穿戴翅膀
         self.anim_view.look_dressed_signal().connect(self._on_look_dressed)  # M38 穿戴时装/头发/武器
-        # M32：HUD 信息面板开关持久化
-        self.anim_view.hud_toggled.connect(self._on_hud_toggled)
         # M36.2：显示层面板开关持久化
         self.anim_view.layer_panel_toggled.connect(self._on_layer_panel_toggled)
         # M45：B 区标题行「⤓ 导出」
         self.anim_view.export_requested.connect(self._on_export_requested)
-        panes.addWidget(self.grid_view)
-        panes.addWidget(self.anim_view)
-        panes.setStretchFactor(0, 5)
-        panes.setStretchFactor(1, 4)
+        # M44 阶段 2b：A 区（序列帧）不再单独占一列，放到 B 区舞台**下方**，默认是一行「胶片条」。
+        # 中间区域 = 上下两块（可拖动分隔线调高矮）：上 = B 区舞台，下 = A 区胶片条 / 网格
+        self._center = QSplitter(Qt.Vertical)
+        self._center.setChildrenCollapsible(False)
+        self._center.setHandleWidth(4)
+        self._center.addWidget(self.anim_view)
+        self._center.addWidget(self.grid_view)
+        self._center.setStretchFactor(0, 1)           # 窗口变高时多出来的给舞台
+        self._center.setStretchFactor(1, 0)
+        self._strip_h = STRIP_DEFAULT_H               # 胶片模式下 A 区的高度（切到网格再切回来时恢复）
+        # B 区换帧 → 胶片条金框跟着走；暂停/逐帧时自动滚到看得见（播放时不拽，方便手动往后翻）
+        self.anim_view.frame_changed.connect(
+            lambda i: self.grid_view.set_current(i, follow=not self.anim_view.is_playing()))
+        self.grid_view.mode_changed.connect(self._on_grid_mode_changed)
+        panes.addWidget(self._center)
+
+        # M44 阶段 2a：右栏检查器——方向/动作按钮 + 显示层/穿戴，从 B 区里搬出来放最右边一列，
+        # B 区画布只放动画本身（不再被按钮列和显示层面板挡住）
+        self.inspector = Inspector()
+        matrix_w, toggles, placeholder = self.anim_view.dock_side_panels()
+        self.matrix.set_horizontal(True)              # 右栏够宽：方向列、动作列左右并排
+        self._matrix_section = self.inspector.add_section("方向 × 动作", matrix_w)
+        # M44.3：「帧数账目」= 原来悬浮在画布右下角的 HUD，改成右栏里常驻的「方向 × 动作」帧数表格。
+        # 放在「方向 × 动作」按钮和「显示层」之间：选方向动作 → 看账目 → 调叠层，从上往下是自然的顺序
+        self.stats_card = StatsCard()
+        self._stats_section = self.inspector.add_section("帧数账目", self.stats_card)
+        self.stats_card.cell_clicked.connect(self._on_stats_cell_clicked)
+        self.stats_card.direction_clicked.connect(self._on_stats_dir_clicked)
+        self.stats_card.action_clicked.connect(self._on_stats_action_clicked)
+        self._stats_section.toggled.connect(self._on_hud_toggled)       # 折叠/展开 → 记住（QSettings）
+        self._layer_section = self.inspector.add_section("显示层 / 穿戴", toggles, placeholder)
+        # 折叠「方向 × 动作」区块：只记住状态（下次打开沿用）
+        self._matrix_section.set_expanded(
+            bool(self._settings.value("inspector/matrix_open", True, type=bool)))
+        self._matrix_section.toggled.connect(self._on_matrix_section_toggled)
+        # 折叠「显示层 / 穿戴」区块 = 原来底栏的「☰ 显示层」开关（按钮已隐藏，逻辑照旧）：
+        # 点区块标题 → 拨动那个开关；开关变化（启动恢复除外）→ 同步区块标题
+        self._layer_section.toggled.connect(self.anim_view._layer_btn.setChecked)
+        self.anim_view.layer_panel_toggled.connect(self._layer_section.set_expanded)
+        panes.addWidget(self.inspector)
+
+        panes.setStretchFactor(0, 1)
+        panes.setStretchFactor(1, 0)                  # 拉宽窗口时右栏不跟着变宽，多出来的给舞台
         right_layout.addWidget(panes, 1)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
@@ -305,9 +375,19 @@ class MainWindow(QMainWindow):
         # 3列宽度：优先从 QSettings 恢复，否则用默认值
         # QSettings 返回 QVariantList，需显式转 list[int]（PySide6 类型严格）
         saved_splitter = self._settings.value("layout/splitter", None)
-        saved_panes = self._settings.value("layout/panes", None)
+        saved_panes = self._settings.value("layout/panes2", None)     # M44.2b：[中间, 右栏]
+        saved_center = self._settings.value("layout/center", None)    # M44.2b：[舞台, A 区]
         splitter.setSizes([int(x) for x in saved_splitter] if saved_splitter else [220, 1060])
-        panes.setSizes([int(x) for x in saved_panes] if saved_panes else [600, 480])
+        # M44.2b：中间区域现在是「中间（舞台+胶片条） | 右栏」两列。
+        # 旧版本存的 layout/panes 是「A | B | 右栏」三列，含义不同，直接不用（只是回到默认宽度，不报错）
+        sizes = [int(x) for x in saved_panes] if saved_panes else []
+        if len(sizes) != 2 or min(sizes) <= 0:
+            sizes = [880, INSPECTOR_DEFAULT_WIDTH]
+        panes.setSizes(sizes)
+        csizes = [int(x) for x in saved_center] if saved_center else []
+        if len(csizes) != 2 or min(csizes) <= 0:
+            csizes = [600, STRIP_DEFAULT_H]
+        self._center.setSizes(csizes)
 
         root.addWidget(splitter, 1)
         self.setCentralWidget(central)
@@ -548,7 +628,7 @@ class MainWindow(QMainWindow):
             self.grid_view.show_sequence([])
             self.anim_view.show_sequence([])
             self.anim_view.hide_part_toggles()
-            self.anim_view.update_hud(None)
+            self.stats_card.set_stats(None)
             if self._tpl is not None:
                 self.matrix.set_template(self._tpl)
         self.statusBar().showMessage("📡 检测到文件变更，已自动刷新")
@@ -952,13 +1032,13 @@ class MainWindow(QMainWindow):
         self._show_grid()
         self._show_anim()
         self._refresh_status()
-        self._update_hud()
+        self._update_stats_card()
 
-    # ---------------- M32：HUD 信息面板 ----------------
-    def _update_hud(self) -> None:
-        """HUD 帧数账目：随选择/方向/动作/显隐变化全量刷新（纯内存，零 IO）。"""
+    # ---------------- 帧数账目（M32 HUD → M44.3 右栏区块） ----------------
+    def _update_stats_card(self) -> None:
+        """帧数账目：随选择/方向/动作/显隐变化全量刷新（纯内存，零 IO）。"""
         if self._part is None and self._group is None:
-            self.anim_view.update_hud(None)
+            self.stats_card.set_stats(None)
             return
         direction, action = self.matrix.current()
         if self._part is not None:
@@ -976,18 +1056,68 @@ class MainWindow(QMainWindow):
             cn = self._namemap.lookup(gname, self._group.res_id) \
                 if self._namemap is not None else None
             stats.title = cn or gname
-            n = len(self._render_parts(self._group))
+            # M44.3 修复：部件数要按「实际显示」的算（含 M37 形象组合带出的跨 ID 部件），
+            # 和状态栏同口径。以前只数组自己的部件：头发组 501111001 自己 1 个，形象组合又叠了 4 个，
+            # 状态栏写「5 层叠合」而 HUD 写「1部件」，自相矛盾（实测截图）
+            n_core = len(self._render_parts(self._group))
+            n = len(self._display_parts(self._group))
+            more = f"（含形象组合 +{n - n_core}）" if n > n_core else ""
             if self._group.is_outfit:
-                stats.subtitle = f"套装 · {n}件"
+                stats.subtitle = f"套装 · {n}件{more}"
             elif self._group.is_variant:
                 stats.subtitle = f"ID {self._group.res_id} · 世界BOSS"
             else:
-                stats.subtitle = f"ID {self._group.res_id} · {n}部件"
+                stats.subtitle = f"ID {self._group.res_id} · {n}部件{more}"
         stats.current = (direction, action)
-        self.anim_view.update_hud(stats)
+        self.stats_card.set_stats(stats, self._tpl)
 
+    # 点帧数账目表格：等同于点按钮矩阵（只处理按钮矩阵里确实有的方向/动作，比如「特效」这种虚拟方向直接忽略）
+    def _on_stats_cell_clicked(self, direction: str, action: str) -> None:
+        if direction in self.matrix.dir_stack._buttons and action in self.matrix.act_stack._buttons:
+            self._update_matrix(direction, action)
+            self._after_matrix_change()
+
+    def _on_stats_dir_clicked(self, direction: str) -> None:
+        if direction in self.matrix.dir_stack._buttons:
+            self._on_direction_selected(direction)
+
+    def _on_stats_action_clicked(self, action: str) -> None:
+        if action in self.matrix.act_stack._buttons:
+            self._on_action_selected(action)
     def _on_hud_toggled(self, visible: bool) -> None:
+        """「帧数账目」区块展开/折叠 → 记住（沿用老设置名 hud/visible）。"""
         self._settings.setValue("hud/visible", visible)
+        self._settings.sync()
+
+    def _on_grid_mode_changed(self, mode: str) -> None:
+        """M44.2b：A 区切换显示模式时，自动调整它占的高度。
+
+        - 切到「胶片」：A 区恢复成一条（上次胶片条的高度），舞台拿回空间
+        - 切到「原图 / 自适应」：A 区要看整页网格，至少给到中间区域的 55%；
+          切走前先记下胶片条的高度，切回来时恢复
+        用户之后仍可以拖动分隔线自己调。
+        """
+        sizes = self._center.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return                                    # 还没显示出来，不调
+        if mode == "strip":
+            strip = min(self._strip_h, total - 160)   # 舞台至少留 160px
+            self._center.setSizes([total - strip, strip])
+        else:
+            if sizes[1] < total * 0.4:                # 当前还是一条胶片条的高度 → 记下，再拉高
+                self._strip_h = sizes[1]
+                grid = int(total * 0.55)
+                self._center.setSizes([total - grid, grid])
+
+    def _on_zoom_changed(self, zoom: str) -> None:
+        """M44.2c：舞台缩放档位变了 → 记住（下次打开沿用）。"""
+        self._settings.setValue("display/zoom", zoom)
+        self._settings.sync()
+
+    def _on_matrix_section_toggled(self, expanded: bool) -> None:
+        """M44.2a：右栏「方向 × 动作」区块折叠/展开 → 记住（QSettings）。"""
+        self._settings.setValue("inspector/matrix_open", expanded)
         self._settings.sync()
 
     def _on_layer_panel_toggled(self, visible: bool) -> None:
@@ -1058,12 +1188,15 @@ class MainWindow(QMainWindow):
         key = self._blank_key()
         if key is None:
             self.matrix.set_blank(set())
+            self.stats_card.set_blank(set())
             return
         cached = self._blank_cache.get(key)
         if cached is not None:
             self.matrix.set_blank(cached)
+            self.stats_card.set_blank(cached)
             return
         self.matrix.set_blank(set())
+        self.stats_card.set_blank(set())
         self._start_blank_worker(key)
 
     def _blank_key(self) -> str | None:
@@ -1115,6 +1248,7 @@ class MainWindow(QMainWindow):
             # 仍停留在该选中项 → **就地**刷新角标与状态栏（不重建按钮、不动 A/B 区，
             # 避免外部按钮引用/悬停态失效，也避免重复解码）
             self.matrix.apply_blank(blank)
+            self.stats_card.set_blank(blank)       # M44.3：帧数账目里的格子也标红「空」
             self._refresh_status()
 
     def _on_blank_worker_finished(self) -> None:
@@ -1291,17 +1425,21 @@ class MainWindow(QMainWindow):
         if self._group is not None:
             gname = self._group.display_name or self._group.res_id
             core_n = len(self._render_parts(self._group))
+            # M44.2a 修复：「单部件 / N 层叠合」要按**实际显示**的部件数判断（含 M37 形象组合）。
+            # 以前只看组自己的部件：头发组 501111001 本身 1 个部件，但形象组合又带出 4 个，
+            # 状态栏却写「单部件 · 形象组合 +4 部件」，自相矛盾（实测截图）
+            shown = self._display_parts(self._group)
             if self._group.is_variant:
                 segs.append(f"变体 {gname}（{core_n} 层）")
-            elif core_n <= 1:
+            elif len(shown) <= 1:
                 # M44.1：单部件资源（如 503122 宝箱怪）没有叠层，
                 # 不再显示「1 层叠合 · shadow 最底」这种无意义的信息
                 segs.append(f"组 {gname}（单部件）")
             else:
-                # 只有组里真的有影子部件时才提示「shadow 最底」
-                has_shadow = any(p.part == "shadow" for p in self._render_parts(self._group))
+                # 只有显示的部件里真的有影子时才提示「shadow 最底」
+                has_shadow = any(p.part == "shadow" for p in shown)
                 segs.append(
-                    f"组 {gname}（{core_n} 层叠合"
+                    f"组 {gname}（{len(shown)} 层叠合"
                     + (" · shadow 最底" if has_shadow else "")
                     + "）"
                 )
@@ -1779,22 +1917,28 @@ class MainWindow(QMainWindow):
         self._close_batch_progress()
         self._on_export_failed(reason)
 
-    def closeEvent(self, event) -> None:
-        """关闭时保存布局宽度 + 最近拖入目录 + 选中项 + A区模式到 QSettings。"""
-        # M45：关窗时如果还在导出，先让它停下（不写半截文件）
+    def _shutdown_workers(self) -> None:
+        """停掉所有后台线程：关窗（closeEvent）和程序退出（atexit 兜底）都调用这里。
+
+        - 导出线程：先让它停下，不写半截文件（M45）
+        - A/B 区解码线程：先「请它停」（解码循环每帧都会检查，能尽快结束），再等它真正结束
+        - 空帧抽样线程、文件监听、图集缓存：交给已有的 _stop_all_workers_and_caches
+        可以重复调用：已经停了的线程会直接跳过。
+        """
         if self._export_worker is not None and self._export_worker.isRunning():
             self._export_worker.requestInterruption()
             self._export_worker.wait()
-        # M45 修复：关窗时停掉 A/B 区解码线程和空帧抽样线程。
-        # 以前不停：如果关窗那一刻还在解码（大序列、刚切换资源），程序退出时线程还在跑，
-        # Qt 会报「QThread: Destroyed while thread is still running」并强制崩溃退出。
-        # 先「请它停」（解码循环每帧都会检查，能尽快结束），再等它真正结束。
         for w in (self.grid_view._worker, self.anim_view._worker):
             if w is not None and w.isRunning():
                 w.requestInterruption()
         self._stop_all_workers_and_caches()
+
+    def closeEvent(self, event) -> None:
+        """关闭时保存布局宽度 + 最近拖入目录 + 选中项 + A区模式到 QSettings。"""
+        self._shutdown_workers()      # 停掉所有后台线程（导出、A/B 区解码、空帧抽样）
         self._settings.setValue("layout/splitter", self._splitter.sizes())
-        self._settings.setValue("layout/panes", self._panes.sizes())
+        self._settings.setValue("layout/panes2", self._panes.sizes())      # M44.2b：[中间, 右栏]
+        self._settings.setValue("layout/center", self._center.sizes())     # M44.2b：[舞台, A 区]
         if self._last_folder is not None:
             self._settings.setValue("last/folder", str(self._last_folder))
         sel = self.part_list.current_key()
@@ -1802,4 +1946,5 @@ class MainWindow(QMainWindow):
             self._settings.setValue("last/selection", sel)
         # A区「原图/自适应」模式
         self._settings.setValue("grid/fit_mode", self.grid_view._mode_btn.isChecked())
+        self._settings.setValue("grid/mode", self.grid_view.mode())         # M44.2b：原图 / 自适应 / 胶片
         super().closeEvent(event)
