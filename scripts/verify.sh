@@ -42,6 +42,9 @@ case "$MODE" in
   *) echo "用法：bash scripts/verify.sh [quick|golden|all|full]"; exit 2 ;;
 esac
 
+# 单个测试的最长运行时间（秒）。最慢的测试也就一两分钟，超过它基本就是卡住了
+TEST_TIMEOUT="${TEST_TIMEOUT:-300}"
+
 # 日志目录：放系统临时目录里，不在项目里，不会被 git 提交
 LOG_DIR="${TMPDIR:-/tmp}/fqv_verify"
 mkdir -p "$LOG_DIR"
@@ -119,7 +122,9 @@ run_tests() {
     name="$(basename "$f" .py)"
     log="$LOG_DIR/$name.log"
     t0=$SECONDS                          # $SECONDS 是 bash 自带的「脚本已运行秒数」
-    "$PY" "$f" > "$log" 2>&1             # 全部输出写进日志文件，屏幕上不显示
+    # timeout：每个测试最多跑 TEST_TIMEOUT 秒。测试卡住（比如弹出了没人点的对话框）时到点强制结束，
+    # 不然整个验证会一直等下去（实际发生过）。超时退出码是 124，下面会单独写明。
+    timeout "$TEST_TIMEOUT" "$PY" "$f" > "$log" 2>&1   # 全部输出写进日志文件，屏幕上不显示
     code=$?                              # 测试的退出码：0 = 通过
     dt=$((SECONDS - t0))
     TOTAL=$((TOTAL + 1))
@@ -131,7 +136,11 @@ run_tests() {
       printf "  ➖ %-50s %3ss  已知遗留失败\n" "$name" "$dt"
     else
       FAILED+=("$f")
-      printf "  ❌ %-50s %3ss  exit=%s\n" "$name" "$dt" "$code"
+      if [ "$code" -eq 124 ]; then
+        printf "  ❌ %-50s %3ss  超时（>%ss，疑似卡住：弹出了没人点的对话框？）\n" "$name" "$dt" "$TEST_TIMEOUT"
+      else
+        printf "  ❌ %-50s %3ss  exit=%s\n" "$name" "$dt" "$code"
+      fi
     fi
   done
 }

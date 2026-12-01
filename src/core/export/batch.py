@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -17,7 +18,8 @@ from PIL import Image
 
 from .. import compose
 from ..render import SequenceRender
-from . import ExportOptions, content_bbox, export_frames, safe_name
+from . import FORMATS, ExportOptions, content_bbox, export_frames, safe_name, with_ext
+from .label import action_label, direction_label
 
 
 # =====================================================================
@@ -68,22 +70,33 @@ def plan_combos(target, look: "compose.LookConfig", ctx: "compose.ComposeContext
 # =====================================================================
 # 输出路径
 # =====================================================================
-def item_path(out_dir: Path, name: str, direction: str, action: str, ext: str) -> Path:
-    """单个动画的输出路径：输出目录 / 资源名 / 方向_动作.扩展名"""
-    return Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_{safe_name(action)}.{ext}"
+def item_path(out_dir: Path, name: str, direction: str, action: str, ext: str, tag: str = "",
+              flat: bool = False) -> Path:
+    """单个动画的输出路径。
+
+    默认：输出目录 / 资源名 / 方向_动作{标记}.扩展名（横条图的标记是「_横条」）
+    flat=True（批量导出多个角色用）：所有文件放在输出目录里，文件名带上资源名：
+        输出目录 / 资源名_动作_方向{标记}.扩展名      例：501031001_attack_SE.png
+    """
+    if flat:
+        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(action)}_{safe_name(direction)}{tag}", ext)
+    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_{safe_name(action)}{tag}", ext)
 
 
-def showcase_path(out_dir: Path, name: str, direction: str, ext: str) -> Path:
-    """展示合集的输出路径：输出目录 / 资源名 / 方向_展示.扩展名"""
-    return Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_展示.{ext}"
+def showcase_path(out_dir: Path, name: str, direction: str, ext: str, tag: str = "",
+                  flat: bool = False) -> Path:
+    """展示合集的输出路径：输出目录 / 资源名 / 方向_展示{标记}.扩展名；flat 时 输出目录 / 资源名_方向_展示{标记}.扩展名"""
+    if flat:
+        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(direction)}_展示{tag}", ext)
+    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_展示{tag}", ext)
 
 
 def planned_paths(items: list[tuple[str, str]], out_dir: Path, name: str, ext: str,
-                  showcase: bool) -> list[Path]:
+                  showcase: bool, tag: str = "", flat: bool = False) -> list[Path]:
     """这次会写出哪些文件（导出前检查「已存在」用）。"""
     if showcase:
-        return [showcase_path(out_dir, name, items[0][0], ext)] if items else []
-    return [item_path(out_dir, name, d, a, ext) for d, a in items]
+        return [showcase_path(out_dir, name, items[0][0], ext, tag, flat)] if items else []
+    return [item_path(out_dir, name, d, a, ext, tag, flat) for d, a in items]
 
 
 # =====================================================================
@@ -94,6 +107,7 @@ class BatchReport:
     ok: list = field(default_factory=list)          # [(名称, 文件路径, 导出信息)]
     skipped: list = field(default_factory=list)     # [(名称, 原因)]  例：("SE · dead", "空帧（图片全透明，是占位图）")
     failed: list = field(default_factory=list)      # [(名称, 错误说明)]
+    notes: list = field(default_factory=list)      # [(名称, 说明)]  不是错误，只是提醒（如「这个动作只有 NW、SE 两个方向」）
     cancelled: bool = False                         # 用户中途点了取消
     folder: Path | None = None                      # 输出到哪个文件夹（完成后「打开文件夹」用）
 
@@ -106,6 +120,7 @@ class BatchReport:
         """跳过和失败的明细，一行一条。"""
         lines = [f"跳过 {name}：{why}" for name, why in self.skipped]
         lines += [f"失败 {name}：{why}" for name, why in self.failed]
+        lines += [f"提示 {name}：{why}" for name, why in self.notes]
         return "\n".join(lines)
 
 
@@ -154,19 +169,26 @@ def _frames_for(target, direction: str, action: str, look, ctx, canvas_align: bo
 
 def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
               ctx: "compose.ComposeContext", opts: ExportOptions, out_dir: Path, name: str,
-              canvas_align: bool = True, showcase: bool = False,
+              canvas_align: bool = True, showcase: bool = False, showcase_labels: bool = False,
+              labels: bool = False, flat: bool = False, skip_existing: bool = False,
               progress: Callable[[int, int, str], None] | None = None,
               should_stop: Callable[[], bool] | None = None) -> BatchReport:
     """按 items 逐个导出。
 
     items：要导出的 [(方向, 动作)]（来自 plan_combos）
     showcase：True = 把 items 的所有动作首尾相接合成**一个**文件（items 必须同一个方向）
+    labels：给每个动画标出动作名（位置、语言看 opts.label_pos / label_lang）。
+        动画格式（GIF 等）整段每一帧都标；横条图只标每一段的第一格。
+    showcase_labels：旧参数，和 labels 效果一样（保留是为了兼容老调用）
+    flat：文件平铺在输出目录里、文件名带资源名（批量导出多个角色用），而不是放进「资源名」文件夹
+    skip_existing：目标文件已经存在就跳过（记进报告「已存在，已跳过」），不重新渲染——用于中断后接着做
     progress(已完成数, 总数, 正在处理的名称)：每开始处理一项调用一次
     should_stop()：返回 True 就在下一项开始前停下（已写好的文件保留）
     单项失败不影响后面的：错误记进报告，继续导下一个。
     """
-    rep = BatchReport(folder=Path(out_dir) / safe_name(name))
+    rep = BatchReport(folder=Path(out_dir) if flat else Path(out_dir) / safe_name(name))
     total = len(items)
+    want_labels = labels or showcase_labels
 
     def report_progress(done: int, label: str) -> None:
         if progress is not None:
@@ -174,7 +196,13 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
 
     # ---------------- 展示合集：所有动作串成一个文件 ----------------
     if showcase:
+        sc_path = showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat) if items else None
+        if skip_existing and sc_path is not None and sc_path.exists():
+            rep.skipped.append((f"{items[0][0]} · 展示合集", "已存在，已跳过"))
+            report_progress(total, "已跳过")
+            return rep
         all_frames: list[Image.Image] = []
+        all_labels: list[str] = []                       # 和 all_frames 一一对应：这一帧属于哪个动作
         for k, (d, a) in enumerate(items):
             if should_stop is not None and should_stop():
                 rep.cancelled = True
@@ -193,16 +221,21 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
                 rep.skipped.append((label, why))
             else:
                 all_frames.extend(frames)
+                text = action_label(a, opts.label_lang)
+                # 横条图：只在每一段的第一格标；动画：整段每一帧都标（一直看得到是哪个动作）
+                all_labels.extend(([text] + [""] * (len(frames) - 1)) if opts.fmt == "strip"
+                                  else [text] * len(frames))
         if should_stop is not None and should_stop():
             rep.cancelled = True
             return rep
         if all_frames:
-            path = showcase_path(out_dir, name, items[0][0], opts.ext)
+            path = sc_path
             label = f"{items[0][0]} · 展示合集"
             report_progress(total, label)
             try:
                 # prepare_frames 对全部帧算一个内容并集 → 整个合集里角色位置不跳
-                info = export_frames(_unify_size(all_frames), path, opts)
+                sc_opts = dataclasses.replace(opts, frame_labels=all_labels) if want_labels else opts
+                info = export_frames(_unify_size(all_frames), path, sc_opts)
                 rep.ok.append((label, path, info))
             except Exception as e:
                 rep.failed.append((label, f"{type(e).__name__}: {e}"))
@@ -215,6 +248,10 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
             return rep
         label = f"{d} · {a}"
         report_progress(k, label)
+        path = item_path(out_dir, name, d, a, opts.ext, opts.tag, flat)
+        if skip_existing and path.exists():              # 接着上次继续：已经导出过的不再重做
+            rep.skipped.append((label, "已存在，已跳过"))
+            continue
         try:
             frames, why = _frames_for(target, d, a, look, ctx, canvas_align, should_stop)
             if should_stop is not None and should_stop():
@@ -223,12 +260,137 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
             if frames is None:
                 rep.skipped.append((label, why))
                 continue
-            path = item_path(out_dir, name, d, a, opts.ext)
-            info = export_frames(frames, path, opts)
+            item_opts = (dataclasses.replace(opts, label_text=action_label(a, opts.label_lang))
+                         if want_labels else opts)
+            info = export_frames(frames, path, item_opts)
             rep.ok.append((label, path, info))
         except Exception as e:                           # 单项失败不拖累后面的
             rep.failed.append((label, f"{type(e).__name__}: {e}"))
     if should_stop is not None and should_stop():
         rep.cancelled = True
     report_progress(total, "完成")
+    return rep
+
+
+# =====================================================================
+# 横条图的另一种排法：同一帧的各个方向拼成一张
+# =====================================================================
+def plan_dirs_groups(items: list[tuple[str, str]]) -> list[tuple[str, list[str]]]:
+    """把 (方向, 动作) 列表按动作归组：[(动作, [方向…])…]，保持 items 里第一次出现的顺序。
+
+    每一组导出成一张图（这个动作的各方向，同一帧，从左到右）。
+    """
+    order: list[str] = []
+    by_action: dict[str, list[str]] = {}
+    for d, a in items:
+        if a not in by_action:
+            by_action[a] = []
+            order.append(a)
+        if d not in by_action[a]:
+            by_action[a].append(d)
+    return [(a, by_action[a]) for a in order]
+
+
+def dirs_path(out_dir: Path, name: str, action: str, frame_no: int, ext: str, flat: bool = False) -> Path:
+    """「各方向拼一张」的输出路径：输出目录 / 资源名 / 动作_全向_帧N.扩展名（N 从 1 开始）；
+    flat 时 输出目录 / 资源名_动作_全向_帧N.扩展名"""
+    if flat:
+        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(action)}_全向_帧{frame_no}", ext)
+    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(action)}_全向_帧{frame_no}", ext)
+
+
+def planned_dirs_paths(items: list[tuple[str, str]], out_dir: Path, name: str, ext: str,
+                       frame_no: int, flat: bool = False) -> list[Path]:
+    """这次会写出哪些文件（导出前检查「已存在」用）。"""
+    return [dirs_path(out_dir, name, a, frame_no, ext, flat) for a, _ in plan_dirs_groups(items)]
+
+
+def _frame_at(target, direction: str, action: str, frame_index: int, look, ctx, canvas_align: bool,
+              should_stop) -> tuple[Image.Image | None, str]:
+    """渲染一个方向×动作的第 frame_index 帧（从 0 开始）。返回 (图, 失败原因)；取到图时原因为空。
+
+    只渲染到要的那一帧就停（frames() 是逐帧产出的），不会把整个动画都合成一遍。
+    """
+    stack = compose.build_stack(target, direction, action, look, ctx)
+    if max((len(layer) for layer in stack.layers), default=0) == 0:
+        return None, "没有帧"
+    job = SequenceRender(stack.layers, flat_mask=stack.flat_mask, fx_offsets=stack.fx_offsets,
+                         canvas_align=canvas_align)
+    if job.total <= 0:
+        return None, "没有可用的帧文件"
+    if frame_index >= job.total:
+        return None, f"只有 {job.total} 帧，没有第 {frame_index + 1} 帧"
+    for i, img, _label in job.frames(should_stop):
+        if i == frame_index:
+            return img, ""
+    return None, "已取消"
+
+
+def run_dirs_strips(target, items: list[tuple[str, str]], look: "compose.LookConfig",
+                    ctx: "compose.ComposeContext", opts: ExportOptions, out_dir: Path, name: str,
+                    canvas_align: bool = True, labels: bool = False, flat: bool = False,
+                    skip_existing: bool = False,
+                    progress: Callable[[int, int, str], None] | None = None,
+                    should_stop: Callable[[], bool] | None = None) -> BatchReport:
+    """「各方向拼一张」批量导出：每个动作一张图，里面是这个动作各方向的同一帧（第 opts.dirs_frame + 1 帧）。
+
+    items：要导出的 [(方向, 动作)]（同 run_batch）；按动作归组，每组出一张图，方向按 items 里的顺序（模板顺序）。
+    labels：每一格标出方向名（位置、字号、语言看 opts）。
+    某个方向没有这一帧 / 没有这个动作：那一格不放，记进报告的「跳过」，其余方向照常拼。
+    取消：已经写好的图保留，不留半截文件（和 run_batch 一样）。
+    flat / skip_existing：同 run_batch。
+    """
+    rep = BatchReport(folder=Path(out_dir) if flat else Path(out_dir) / safe_name(name))
+    groups = plan_dirs_groups(items)
+    total = len(groups)
+    frame_no = max(0, int(opts.dirs_frame)) + 1
+
+    def stopped() -> bool:
+        return should_stop is not None and should_stop()
+
+    for k, (action, dirs) in enumerate(groups):
+        if stopped():
+            rep.cancelled = True
+            return rep
+        label = f"{action} · 全向 · 帧{frame_no}"
+        if progress is not None:
+            progress(k, total, label)
+        path = dirs_path(out_dir, name, action, frame_no, FORMATS["strip"], flat)
+        if skip_existing and path.exists():              # 接着上次继续
+            rep.skipped.append((label, "已存在，已跳过"))
+            continue
+        try:
+            cells: list[Image.Image] = []
+            names: list[str] = []
+            for d in dirs:
+                img, why = _frame_at(target, d, action, frame_no - 1, look, ctx, canvas_align, should_stop)
+                if stopped():
+                    rep.cancelled = True                 # 渲染到一半被取消：这一张不写
+                    return rep
+                if img is None:
+                    rep.skipped.append((f"{d} · {action}", why))
+                    continue
+                cells.append(img)
+                names.append(d)
+            if not cells:
+                rep.skipped.append((label, "没有一个方向有这一帧"))
+                continue
+            if content_bbox(cells) is None:
+                rep.skipped.append((label, "空帧（图片全透明，是占位图）"))
+                continue
+            o = dataclasses.replace(
+                opts, fmt="strip", strip_mode="dirs",
+                frame_labels=[direction_label(d, opts.label_lang) for d in names] if labels else None)
+            info = export_frames(_unify_size(cells), path, o)
+            rep.ok.append((label, path, info))
+            # 这个动作只有部分方向有图（资源本身没做，比如 attack / skill 只有 NW、SE）：
+            # 图是对的、只是比别的动作短，写进报告让人知道原因，不用对着图猜
+            all_dirs = list(dict.fromkeys(d for d, _a in items))
+            lost = [x for x in all_dirs if x not in names]
+            if lost:
+                rep.notes.append((label, f"只有 {'、'.join(names)} 方向有这个动作，没有 {'、'.join(lost)}（资源里就没有这些图）"))
+        except Exception as e:                           # 单张失败不拖累后面的
+            rep.failed.append((label, f"{type(e).__name__}: {e}"))
+    if progress is not None:
+        progress(total, total, "完成")
     return rep

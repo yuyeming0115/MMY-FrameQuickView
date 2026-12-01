@@ -5,7 +5,7 @@
     ② core/render.py    SequenceRender    → 一串对齐好的 PIL 图片
     ③ 本模块            export_frames()   → 裁剪 / 放大 / 铺背景 / 编码成文件
 
-以后要加新格式（PNG 序列、精灵图…）：在本目录新建一个文件写 write_xxx()，
+以后要加新格式（精灵图…）：在本目录新建一个文件写 write_xxx()，
 再在 export_frames() 里加一行分发即可，界面代码不用动。
 
 用法示例：
@@ -23,13 +23,14 @@ from pathlib import Path
 from PIL import Image
 
 # 支持的格式：内部代号 → 文件扩展名
-FORMATS = {"gif": "gif", "apng": "png", "webp": "webp"}
+# pngseq（PNG 序列）输出的是一个文件夹，没有扩展名（""）——拼路径请用 with_ext()
+FORMATS = {"gif": "gif", "apng": "png", "webp": "webp", "pngseq": "", "strip": "png"}
 
 
 @dataclass
 class ExportOptions:
     """导出选项：导出弹窗里的每一项都对应这里一个字段。"""
-    fmt: str = "gif"                    # "gif" / "apng" / "webp"
+    fmt: str = "gif"                    # "gif" / "apng" / "webp" / "pngseq"（PNG 序列：每帧一张图，放进文件夹）/ "strip"（横条图）
     fps: int = 12                       # 目标帧率（GIF 会按 10 毫秒取整，见 frame_ms）
     loop: bool = True                   # True = 无限循环；False = 只播放一次
     background: str | None = "#1E2023"  # 背景色（十六进制）；None = 透明
@@ -37,10 +38,25 @@ class ExportOptions:
     dither: bool = False                # GIF 减色时是否抖动（像素风一般关掉更干净）
     crop_padding: int | None = 8        # 按内容裁剪后四周留白（像素）；None = 不裁剪（与预览一致）
     scale: int = 1                      # 放大倍数 1 / 2 / 3（最近邻，像素边缘不糊）
+    frame_labels: list[str] | None = None   # 每一帧的文字标签（和帧一一对应；展示合集标注动作名用）
+    gap: int = 0                        # 横条图：帧与帧之间的空隙（像素）
+    strip_mode: str = "frames"          # 横条图的排法："frames" = 同一方向的所有帧；"dirs" = 同一帧的各个方向
+    dirs_frame: int = 0                 # "dirs" 排法取第几帧（从 0 开始；界面里显示成「第 N 帧」= 这个值 + 1）
+    label_size: int = 12                # 标注文字的字号（像素，1× 时；放大导出时等比变大）
+    labels: bool = False                # 用户是否要标注动作名（批量导出据此给每个动画生成标签）
+    label_text: str = ""                # 单个动画的标签文字（动画格式：每一帧都画；横条图：只画第一格）
+    label_pos: str = "tl"               # 标签位置：tl 左上 / tc 上中 / tr 右上 / bl 左下 / bc 下中 / br 右下
+    label_lang: str = "zh"              # 标签语言："zh" 中文 / "en" 英文
 
     @property
     def ext(self) -> str:
         return FORMATS[self.fmt]
+
+    @property
+    def tag(self) -> str:
+        """文件名里加在「方向_动作」后面的标记：横条图叫「SE_idle_横条.png」，和动画 PNG（APNG）区分开。"""
+        # 「各方向拼一张」的文件名里已经有「全向」，不再加
+        return "_横条" if self.fmt == "strip" and self.strip_mode != "dirs" else ""
 
 
 # ---------------------------------------------------------------------
@@ -116,6 +132,15 @@ def hex_to_rgb(color: str) -> tuple[int, int, int]:
 # ---------------------------------------------------------------------
 # 文件名
 # ---------------------------------------------------------------------
+def with_ext(base: Path, ext: str) -> Path:
+    """给路径加扩展名；ext 为空（PNG 序列是文件夹）就原样返回。
+
+    不用 Path.with_suffix：资源名里常有点号（如「xxx.v2_女侠客」），with_suffix 会把它当扩展名替换掉。
+    """
+    base = Path(base)
+    return base.with_name(f"{base.name}.{ext}") if ext else base
+
+
 def safe_name(name: str) -> str:
     """把名字里 Windows 文件名不允许的字符换成下划线：\\ / : * ? " < > |"""
     s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip().rstrip(". ")
@@ -149,6 +174,15 @@ def export_frames(frames: list[Image.Image], out_path: Path, opts: ExportOptions
     if opts.fmt not in FORMATS:
         raise ValueError(f"不支持的格式：{opts.fmt}")
     frames = prepare_frames(frames, opts)
+    labels = opts.frame_labels
+    if not labels and opts.label_text:                     # 单个动画：只给了一个文字，按格式展开成每一帧
+        n = len(frames)
+        labels = ([opts.label_text] + [""] * (n - 1)) if opts.fmt == "strip" else [opts.label_text] * n
+    if labels:
+        if len(labels) != len(frames):
+            raise ValueError(f"文字标签数量（{len(labels)}）和帧数（{len(frames)}）不一致")
+        from .label import draw_labels
+        draw_labels(frames, labels, opts.scale, opts.label_pos, opts.label_size)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if opts.fmt == "gif":
@@ -157,12 +191,23 @@ def export_frames(frames: list[Image.Image], out_path: Path, opts: ExportOptions
     elif opts.fmt == "apng":
         from .apng import write_apng
         write_apng(frames, out_path, opts)
+    elif opts.fmt == "pngseq":
+        from .png_seq import write_png_seq
+        write_png_seq(frames, out_path, opts)          # 这里的 out_path 是文件夹
+    elif opts.fmt == "strip":
+        from .strip import write_strip
+        write_strip(frames, out_path, opts)            # 一张长图：所有帧从左到右
     else:
         from .webp import write_webp
         write_webp(frames, out_path, opts)
+    # 横条图输出的是一张把所有帧排在一起的长图：返回的尺寸要是这张长图的大小，不是单帧的大小
+    w, h = frames[0].size
+    size = (len(frames) * w + (len(frames) - 1) * max(0, int(opts.gap)), h) if opts.fmt == "strip" else (w, h)
     return {
         "frames": len(frames),
-        "size": frames[0].size,
+        "size": size,
         "frame_ms": frame_ms(opts.fmt, opts.fps),
         "fps": actual_fps(opts.fmt, opts.fps),
+        "sequence": opts.fmt == "pngseq",                  # True = 输出的是文件夹（界面据此改提示文字）
+        "strip": opts.fmt == "strip",                      # True = 输出的是一张横条图（没有帧率）
     }

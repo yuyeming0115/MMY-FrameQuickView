@@ -11,7 +11,8 @@ from PySide6.QtCore import QThread, Signal
 
 from ..core.compose import ComposeContext, LayerStack, LookConfig
 from ..core.export import ExportOptions, export_frames
-from ..core.export.batch import run_batch
+from ..core.export.batch import run_batch, run_dirs_strips
+from ..core.export.multi import MultiTarget, run_multi
 from ..core.render import SequenceRender
 
 
@@ -60,18 +61,56 @@ class BatchExportWorker(QThread):
 
     def __init__(self, target, items: list, look: LookConfig, ctx: ComposeContext,
                  opts: ExportOptions, out_dir: Path, name: str, canvas_align: bool,
-                 showcase: bool, parent=None):
+                 showcase: bool, parent=None, showcase_labels: bool = False, labels: bool = False,
+                 dirs_frame: int | None = None):
         super().__init__(parent)
         self._args = dict(target=target, items=items, look=look, ctx=ctx, opts=opts,
                           out_dir=Path(out_dir), name=name, canvas_align=canvas_align,
-                          showcase=showcase)
+                          showcase=showcase, showcase_labels=showcase_labels, labels=labels)
+        # 不是 None = 「各方向拼一张」模式（横条图的另一种排法），帧号放在 opts.dirs_frame 里
+        self._dirs_frame = dirs_frame
 
     def run(self) -> None:
         try:
-            report = run_batch(
+            report_progress = lambda done, total, label: self.progress.emit(done, total, label)
+            if self._dirs_frame is not None:
+                a = self._args
+                report = run_dirs_strips(
+                    a["target"], a["items"], a["look"], a["ctx"], a["opts"], a["out_dir"], a["name"],
+                    canvas_align=a["canvas_align"], labels=a["labels"] or a["showcase_labels"],
+                    progress=report_progress, should_stop=self.isInterruptionRequested)
+            else:
+                report = run_batch(
+                    **self._args,
+                    progress=report_progress,
+                    should_stop=self.isInterruptionRequested,   # 点了「取消」或关窗时，在下一项开始前停下
+                )
+            self.report_ready.emit(report)
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class MultiExportWorker(QThread):
+    """批量导出多个角色（M46）：循环在 core/export/multi.py 的 run_multi 里（不依赖 Qt），
+    这里只把「进度」和「要不要停」两个回调接到 Qt 信号 / QThread 上。信号和 BatchExportWorker 完全一样，
+    所以主窗口的进度条 / 完成报告可以直接复用。
+    """
+    progress = Signal(int, int, str)     # (已完成, 总数, 正在处理的名称)
+    report_ready = Signal(object)        # 导出结束（含用户中途取消）：BatchReport
+    failed = Signal(str)                 # 没跑起来就出错了（单个角色 / 单个文件的失败记在报告里，不走这里）
+
+    def __init__(self, targets: list[MultiTarget], ctx: ComposeContext, opts: ExportOptions,
+                 out_dir: Path, parent=None, **kwargs):
+        """kwargs 原样交给 run_multi：scope / dirs / actions / flat / short / skip_existing / canvas_align / labels"""
+        super().__init__(parent)
+        self._args = dict(targets=targets, ctx=ctx, opts=opts, out_dir=Path(out_dir), **kwargs)
+
+    def run(self) -> None:
+        try:
+            report = run_multi(
                 **self._args,
                 progress=lambda done, total, label: self.progress.emit(done, total, label),
-                should_stop=self.isInterruptionRequested,   # 点了「取消」或关窗时，在下一项开始前停下
+                should_stop=self.isInterruptionRequested,       # 点了「取消」或关窗时，在下一步开始前停下
             )
             self.report_ready.emit(report)
         except Exception as e:
