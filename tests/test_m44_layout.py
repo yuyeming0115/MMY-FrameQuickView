@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""M44 阶段 2a + 2b：右栏检查器 + A 区胶片条。
+"""M44 阶段 2a + 2b + 2c：右栏检查器 + A 区胶片条 + 顶栏瘦身 / 舞台缩放。
 
 验证：
 1. 中间区域变成「中间 | 右栏」两列；中间是上下两块：上 = B 区舞台，下 = A 区（默认胶片条）
@@ -13,6 +13,10 @@
 9. 在右栏按方向键：右栏不处理（交给主窗口切方向/动作），不会去滚动右栏
 10. 胶片条（2b）：默认胶片模式、所有帧排一行；B 区换帧 → 金框跟着走；点胶片 → B 区跳帧并暂停；
     切到自适应 → A 区自动变高，切回胶片 → 恢复一条的高度
+11. 顶栏瘦身（2c）：编辑/新建模板、fills 检测收进 ⚙ 设置菜单（fills 开关仍能工作并记忆）；
+    「画布对齐」挪到舞台标题行（开关仍能工作）；
+    舞台缩放 适应/1×/2×/4×：适应只缩小不放大、倍数按钮和 Ctrl+滚轮档位同步、选择被记住并在重开后恢复；
+    放大后拖动画面：左键拖（「显向」开着时中键拖）、拖不出空白、画面放得下时不能拖、双击/换档恢复
 
 运行：python tests/test_m44_layout.py
 （设置隔离到临时 ini，不碰注册表里的真实配置）
@@ -209,6 +213,121 @@ def main():
             assert abs(c.sizes()[1] - strip_h) <= 6, f"切回胶片应恢复一条的高度: {c.sizes()} vs {strip_h}"
             assert [cell._idx for cell in gv._cells if cell._current] == [5], "重建格子后金框还在"
             print(f"  ✓ 自适应 ↔ 胶片 自动调整高度（胶片条 {strip_h}px）")
+
+            # ---------------- 11. 顶栏瘦身 + 舞台缩放 ----------------
+            print("== 11. 顶栏瘦身 + 舞台缩放（2c）==")
+            for gone in ("edit_btn", "new_btn", "fills_btn"):
+                assert not hasattr(win, gone), f"顶栏不应再有 {gone}（已收进 ⚙ 菜单）"
+            menu_texts = [a.text() for a in win.drop.settings_menu.actions()]
+            for must in ("fills 检测", "编辑当前模板", "新建模板"):
+                assert any(must in x for x in menu_texts), f"⚙ 设置菜单里应有「{must}」: {menu_texts}"
+            # fills 开关：菜单里点一下 → 状态变 + 设置被记住
+            before = win._fills_check
+            win.fills_act.setChecked(not before)
+            assert win._fills_check is (not before)
+            assert win._settings.value("checks/fills", False, type=bool) is (not before)
+            win.fills_act.setChecked(before)
+            # 「画布对齐」在舞台标题行，开关照旧
+            assert av.isAncestorOf(win.canvas_btn) and not win.inspector.isAncestorOf(win.canvas_btn)
+            was = win._canvas_align
+            win.canvas_btn.click()
+            assert win._canvas_align is (not was), "舞台标题行的「画布对齐」应能切换"
+            win.canvas_btn.click()
+            print(f"  ✓ ⚙ 菜单：{[x for x in menu_texts if x]}")
+
+            from PySide6.QtGui import QPixmap
+            cv = av._canvas
+            assert cv._focus is not None, "序列解码完成后应设好显示焦点（内容范围中心）"
+            assert cv.zoom() == "fit" and av._zoom_btns["fit"].isChecked(), "默认缩放 = 适应"
+            small = QPixmap(60, 80)
+            small.fill(Qt.red)
+            cv.set_frame(small)
+            assert cv._scale() == 1.0, "适应：小图不放大"
+            big = QPixmap(4000, 3000)
+            big.fill(Qt.red)
+            cv.set_frame(big)
+            want = min(1.0, (cv.width() - 16) / 4000, (cv.height() - 16) / 3000)
+            assert 0.05 <= cv._scale() < 1.0 and abs(cv._scale() - want) < 1e-9, \
+                f"适应：大图缩小到放得下: {cv._scale()} vs {want}"
+            # 放大后画面比舞台大：要以「内容中心」为中心显示，不然偏离画布中心的角色会被切掉
+            # （实测：2× 时角色的头被切掉一截）。模拟一张 1000×1000 的大画布，内容在偏上的位置 (500, 200)
+            huge = QPixmap(1000, 1000)
+            huge.fill(Qt.red)
+            cv.set_frame(huge)
+            cv.set_zoom("2")
+            cv.set_focus(None)
+            ox, oy = cv._origin(2000, 2000, 2.0)
+            assert oy + 200 * 2 < 0, "没有焦点：按画布中心显示，偏上的内容在舞台外面（这就是修复前的样子）"
+            cv.set_focus((500.0, 200.0))
+            ox, oy = cv._origin(2000, 2000, 2.0)
+            assert 0 <= oy + 200 * 2 <= cv.height(), f"有焦点：内容中心应落在舞台里: oy={oy}"
+            assert oy <= 0 and oy >= cv.height() - 2000, "画面边缘不能离开舞台（不露出空白）"
+
+            # ---- 拖动画面 ----
+            from PySide6.QtCore import QPointF            # QEvent / QPoint 文件顶部已导入，这里不能再导入（会和前面的用法冲突）
+            from PySide6.QtGui import QMouseEvent
+
+            def mouse(kind, pos, button=Qt.LeftButton, buttons=None):
+                p = QPointF(*pos)
+                return QMouseEvent(kind, p, cv.mapToGlobal(p), button,
+                                   buttons if buttons is not None else button, Qt.NoModifier)
+
+            assert cv._can_pan(), "放大后画面比舞台大，应能拖"
+            assert cv.pan() == (0, 0)
+            oy0 = cv._origin(2000, 2000, 2.0)[1]
+            cv.mousePressEvent(mouse(QEvent.MouseButtonPress, (100, 100)))
+            assert cv._pan_drag is not None, "左键按下应开始拖动"
+            cv.mouseMoveEvent(mouse(QEvent.MouseMove, (100, 130), Qt.NoButton, Qt.LeftButton))
+            assert cv.pan() == (0, 30) or cv.pan()[1] == 30, f"鼠标往下 30px，画面跟着往下: {cv.pan()}"
+            assert cv._origin(2000, 2000, 2.0)[1] == oy0 + 30
+            cv.mouseMoveEvent(mouse(QEvent.MouseMove, (100, 9000), Qt.NoButton, Qt.LeftButton))
+            ox, oy = cv._origin(2000, 2000, 2.0)
+            assert oy <= 0 and ox <= 0, f"往下拖到头，画面上边缘最多贴着舞台上边缘，不能露出空白: {(ox, oy)}"
+            cv.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, (100, 9000)))
+            assert cv._pan_drag is None
+            cv.mouseDoubleClickEvent(mouse(QEvent.MouseButtonDblClick, (100, 100)))
+            assert cv.pan() == (0, 0), "双击应恢复到基准位置"
+            # 「显向」开着：左键不拖画面（留给切方向），中键才拖
+            cv.set_dir_overlay_enabled(True)
+            cv.mousePressEvent(mouse(QEvent.MouseButtonPress, (100, 100)))
+            assert cv._pan_drag is None, "「显向」开着时左键不应拖画面"
+            cv.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, (100, 100)))
+            cv.mousePressEvent(mouse(QEvent.MouseButtonPress, (100, 100), Qt.MiddleButton))
+            assert cv._pan_drag is not None, "「显向」开着时中键应能拖画面"
+            cv.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, (100, 100), Qt.MiddleButton))
+            cv.set_dir_overlay_enabled(False)
+            # 拖过之后换档位：偏移清零
+            cv.set_pan(0, 40)
+            assert cv.pan()[1] != 0
+            cv.set_zoom("1")
+            assert cv.pan() == (0, 0), "换档位偏移应清零"
+            # 画面放得下：不能拖，也不会吞掉鼠标事件
+            cv.set_frame(small)
+            cv.set_zoom("fit")
+            assert not cv._can_pan(), "画面放得下时不能拖"
+            cv.mousePressEvent(mouse(QEvent.MouseButtonPress, (10, 10)))
+            assert cv._pan_drag is None
+            cv.mouseReleaseEvent(mouse(QEvent.MouseButtonRelease, (10, 10)))
+            cv.set_pan(50, 50)
+            assert cv.pan() == (0, 0), "放得下的方向偏移被夹成 0"
+            print("  ✓ 拖动画面：左键/中键、拖不出空白、放得下不能拖、双击/换档恢复")
+
+            cv.set_focus(None)
+            cv.set_frame(big)                                    # 还原给后面的检查用
+            cv.set_zoom("fit")
+            av._zoom_btns["2"].click()
+            assert cv.zoom() == "2" and cv._scale() == 2.0
+            assert win._settings.value("display/zoom", "", type=str) == "2", "缩放档位应被记住"
+            cv._step_zoom(+1)                                    # 相当于 Ctrl+向上滚一格：2× → 4×
+            assert cv.zoom() == "4" and av._zoom_btns["4"].isChecked(), "Ctrl+滚轮切档后按钮高亮要同步"
+            cv._step_zoom(+1)
+            assert cv.zoom() == "4", "已是最大一档，再往大滚不变"
+            cv._step_zoom(-1)
+            cv._step_zoom(-1)
+            cv._step_zoom(-1)
+            assert cv.zoom() == "fit" and av._zoom_btns["fit"].isChecked(), "往回滚到头是「适应」"
+            av._zoom_btns["4"].click()
+            print("  ✓ 缩放：适应（只缩小）/ 倍数 / Ctrl+滚轮档位 / 按钮同步 / 记忆")
         finally:
             win.close()
 
@@ -216,6 +335,8 @@ def main():
         win2 = new_window(appmod, app)
         try:
             assert not win2._matrix_section.is_expanded(), "「方向 × 动作」折叠状态应恢复"
+            assert win2.anim_view.zoom() == "4" and win2.anim_view._zoom_btns["4"].isChecked(), \
+                "重开后缩放档位应恢复"
             print("  ✓ 重开后「方向 × 动作」仍是折叠的")
         finally:
             win2.close()
@@ -238,7 +359,7 @@ def main():
         finally:
             win3.close()
 
-        print("\nALL M44 LAYOUT (2a+2b) PASS")
+        print("\nALL M44 LAYOUT (2a+2b+2c) PASS")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(ini_dir, ignore_errors=True)

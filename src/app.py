@@ -232,28 +232,28 @@ class MainWindow(QMainWindow):
         self.tpl_combo.addItems([t.name for t in self._templates])
         self.tpl_combo.currentIndexChanged.connect(self._on_template_changed)
         top.addWidget(self.tpl_combo)
-        self.edit_btn = QPushButton("✎ 编辑")
-        self.edit_btn.clicked.connect(self._on_edit_template)
-        top.addWidget(self.edit_btn)
-        self.new_btn = QPushButton("＋ 新建")
-        self.new_btn.clicked.connect(self._on_new_template)
-        top.addWidget(self.new_btn)
+        # M44.2c：顶栏瘦身——低频的「编辑模板 / 新建模板 / fills 检测」收进右边的 ⚙ 设置菜单，
+        # 顶栏只留「目录 + 模板」（极低频 / 偶尔才用的东西不该常驻占位置）
+        menu = self.drop.settings_menu
+        menu.addSeparator()
         # fills 警告检测开关：无 fills 部件的资源（NPC/翅膀/主角/坐骑等）可关闭降噪
-        self.fills_btn = QPushButton("🟠 fills 检测")
-        self.fills_btn.setCheckable(True)
-        self.fills_btn.setChecked(self._fills_check)
-        self.fills_btn.setToolTip(
+        self.fills_act = menu.addAction("🟠 fills 检测（缺 fills 时提示）")
+        self.fills_act.setCheckable(True)
+        self.fills_act.setChecked(self._fills_check)
+        self.fills_act.setToolTip(
             "fills 部件缺漏警示开关：\n"
             "开启 = 缺 fills 时左栏橙点 + 状态栏橙色提示\n"
             "关闭 = 不再提示（无 fills 部件的资源建议关闭）"
         )
-        self.fills_btn.setStyleSheet(
-            "QPushButton:checked { color: #E8A33D; border-color: #E8A33D; }"
-        )
-        self.fills_btn.toggled.connect(self._on_fills_check_toggled)
-        top.addWidget(self.fills_btn)
+        self.fills_act.toggled.connect(self._on_fills_check_toggled)
+        menu.addSeparator()
+        self.edit_tpl_act = menu.addAction("✎ 编辑当前模板…")
+        self.edit_tpl_act.triggered.connect(self._on_edit_template)
+        self.new_tpl_act = menu.addAction("＋ 新建模板…")
+        self.new_tpl_act.triggered.connect(self._on_new_template)
         # M34：固定画布对齐——A/B 区按原始渲染画布显示、角色不平移，
         # 「有无武器/不同部件组合」跨视图比对时角色位置纹丝不动
+        # M44.2c：按钮挪到 B 区舞台标题行（它只影响舞台和胶片的显示），创建后在 anim_view 就位后再放进去
         self.canvas_btn = QPushButton("📐 画布对齐")
         self.canvas_btn.setCheckable(True)
         self.canvas_btn.setChecked(self._canvas_align)
@@ -266,11 +266,12 @@ class MainWindow(QMainWindow):
         # M34.1：开启态金底深字（与 A 区「自适应」选中样式同规格）——
         # 深色主题下默认 checked 无任何视觉差异，用户反馈两态不易分辨
         self.canvas_btn.setStyleSheet(
+            "QPushButton { padding: 0 10px; font-size: 13px; }"
             "QPushButton:checked { color: #1E2023; background: #D4AF37;"
             " border-color: #D4AF37; font-weight: 600; }"
         )
+        self.canvas_btn.setFixedHeight(24)
         self.canvas_btn.toggled.connect(self._on_canvas_align_toggled)
-        top.addWidget(self.canvas_btn)
         root.addLayout(top)
 
         # 主体：左栏部件列表 | 右侧（按钮矩阵 + A/B 双区）
@@ -309,6 +310,9 @@ class MainWindow(QMainWindow):
         # 「显向」toggle → 画布 overlay 开关；overlay 方向点击 → 等同方向按钮点击
         self.matrix.overlay_toggled.connect(self.anim_view.set_dir_overlay_enabled)
         self.anim_view.direction_overlay_clicked.connect(self._on_direction_selected)
+        self.anim_view.add_stage_toggle(self.canvas_btn)   # M44.2c：「画布对齐」放到舞台标题行
+        self.anim_view.set_zoom(self._settings.value("display/zoom", "fit", type=str))   # 恢复上次的缩放档位
+        self.anim_view.zoom_changed.connect(self._on_zoom_changed)
         self.anim_view.set_matrix_widget(self.matrix)
         self.anim_view.part_toggles_signal().connect(self._on_part_toggled)
         self.anim_view.fx_offset_changed.connect(self._on_fx_offset_changed)
@@ -1079,6 +1083,11 @@ class MainWindow(QMainWindow):
                 self._strip_h = sizes[1]
                 grid = int(total * 0.55)
                 self._center.setSizes([total - grid, grid])
+
+    def _on_zoom_changed(self, zoom: str) -> None:
+        """M44.2c：舞台缩放档位变了 → 记住（下次打开沿用）。"""
+        self._settings.setValue("display/zoom", zoom)
+        self._settings.sync()
 
     def _on_matrix_section_toggled(self, expanded: bool) -> None:
         """M44.2a：右栏「方向 × 动作」区块折叠/展开 → 记住（QSettings）。"""

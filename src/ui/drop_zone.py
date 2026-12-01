@@ -54,7 +54,7 @@ class DropZone(QFrame):
 
         # ⚙ 菜单按钮：合并原「文件」菜单的两项功能
         self._menu_btn = QToolButton()
-        self._menu_btn.setText("⚙ ID")
+        self._menu_btn.setText("⚙ 设置")      # M44.2c：菜单里不止匹配表了（模板、fills、自动刷新…），改叫「设置」
         self._menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self._menu_btn.setStyleSheet(
             "QToolButton { color: #96A1AD; font-size: 16px; padding: 2px 6px;"
@@ -63,6 +63,7 @@ class DropZone(QFrame):
             "QToolButton::menu-indicator { image: none; }"
         )
         menu = QMenu(self._menu_btn)
+        self.settings_menu = menu      # M44.2c：公开出去，主窗口往里加「编辑/新建模板」「fills 检测」等低频项
         menu.setStyleSheet(
             "QMenu { background: #2A2E33; color: #E8E4D9; border: 1px solid #3A3F46; }"
             "QMenu::item:selected { background: #D4AF37; color: #1E2023; }"

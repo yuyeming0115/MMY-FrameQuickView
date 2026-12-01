@@ -27,7 +27,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal, QPointF, QRectF, QSize
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+    QAbstractScrollArea, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -80,6 +80,7 @@ class _AnimCanvas(QLabel):
     """带可选棋盘格背景 + 显向 overlay 的画布，居中绘制当前帧。"""
 
     direction_overlay_clicked = Signal(str)  # 点击/拖拽某方向热区时发出
+    zoom_changed = Signal(str)               # M44.2c：Ctrl+滚轮改了缩放档位（"fit" / "1" / "2" / "4"）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -90,6 +91,17 @@ class _AnimCanvas(QLabel):
         self._cell = 16
         # M36：空帧提示（当前序列全部为全透明占位图）→ 画布中央显示警示文字
         self._blank_hint = False
+        # M44.2c：缩放档位。"fit" = 画面比画布大时缩小到刚好放下（不会放大，放大会糊）；
+        # "1" / "2" / "4" = 固定倍数（放大用最近邻，像素边缘清晰）
+        self._zoom = "fit"
+        # M44.2c：「焦点」= 画面里有内容的那块区域的中心（像素坐标，相对帧图左上角）。
+        # 画面比舞台大（放大后，或画布对齐时的整张大画布）放不下时，以它为中心显示，
+        # 不然角色偏离画布中心时，头/脚会跑到舞台外面，又没法拖动画面（见 _origin）
+        self._focus: tuple[float, float] | None = None
+        # M44.2c：用户拖动画面的偏移（相对「基准位置」）。切换缩放档位、双击都会清零
+        self._pan: tuple[int, int] = (0, 0)
+        self._pan_drag: tuple[QPointF, tuple[int, int]] | None = None   # 正在拖：(按下的位置, 按下时的偏移)
+        self._cursor_kind = None                                        # 当前设置的光标种类（None = 默认）
 
         # 显向 overlay 状态
         self._overlay_enabled = False          # 「显向」toggle 控制；False 时鼠标事件完全透明
@@ -119,6 +131,7 @@ class _AnimCanvas(QLabel):
             self._hover_dir = None
             self._drag_origin = None
             self._drag_last_dir = None
+        self._update_cursor()
         self.update()
 
     def set_available_dirs(self, dirs: set[str]) -> None:
@@ -133,7 +146,145 @@ class _AnimCanvas(QLabel):
 
     def set_frame(self, pix: QPixmap | None) -> None:
         self._pixmap = pix
+        self._update_cursor()
         self.update()
+
+    # ---------------- M44.2c：缩放 ----------------
+    ZOOM_STEPS = ("fit", "1", "2", "4")      # Ctrl+滚轮按这个顺序切换
+
+    def set_focus(self, focus: tuple[float, float] | None) -> None:
+        """设置显示焦点（整条序列有内容区域的中心）；None = 没有，按画面中心显示。"""
+        self._focus = focus
+        self._update_cursor()
+        self.update()
+
+    # ---- 画面放在舞台哪里：「基准位置」+「用户拖动的偏移」----
+    def _bases(self, w: int, h: int, s: float) -> tuple[int, int]:
+        """基准位置：画面（缩放后 w×h）左上角在舞台里的位置，不含用户拖动。横、竖两个方向分别算：
+
+        - 画面放得下（≤ 舞台）：居中。和以前完全一样，「画布对齐」想要的角色位置稳定也不变
+        - 放不下：让焦点（内容中心）尽量落在舞台中央，同时画面边缘不离开舞台（不露出空白底）
+        """
+        def axis(view: int, size: int, focus: float | None) -> int:
+            if size <= view or focus is None:
+                return (view - size) // 2
+            off = round(view / 2 - focus * s)
+            return max(view - size, min(0, off))          # 夹在 [view - size, 0] 之间
+        fx, fy = self._focus if self._focus is not None else (None, None)
+        return axis(self.width(), w, fx), axis(self.height(), h, fy)
+
+    def _limits(self, w: int, h: int, s: float) -> tuple[tuple[int, int], tuple[int, int]]:
+        """用户最多能把画面往哪拖：((横向最小, 横向最大), (竖向最小, 竖向最大))。
+
+        以基准位置为 0：往一边拖到画面边缘贴着舞台边缘为止（再拖会露出空白）。
+        画面放得下的方向不能拖，范围是 (0, 0)。
+        """
+        bx, by = self._bases(w, h, s)
+        lx = (self.width() - w - bx, -bx) if w > self.width() else (0, 0)
+        ly = (self.height() - h - by, -by) if h > self.height() else (0, 0)
+        return lx, ly
+
+    def _origin(self, w: int, h: int, s: float) -> tuple[int, int]:
+        """画面左上角最终画在舞台的什么位置 = 基准位置 + 用户拖动的偏移（偏移被夹在允许范围内）。"""
+        bx, by = self._bases(w, h, s)
+        lx, ly = self._limits(w, h, s)
+        px = max(lx[0], min(lx[1], self._pan[0]))
+        py = max(ly[0], min(ly[1], self._pan[1]))
+        return bx + px, by + py
+
+    # ---------------- M44.2c：拖动画面 ----------------
+    def _shown_size(self) -> tuple[int, int, float] | None:
+        """当前画面缩放后的尺寸（宽, 高, 倍数）；还没有画面返回 None。"""
+        if self._pixmap is None:
+            return None
+        s = self._scale()
+        return (max(1, round(self._pixmap.width() * s)),
+                max(1, round(self._pixmap.height() * s)), s)
+
+    def _can_pan(self) -> bool:
+        """画面比舞台大（横向或竖向放不下）才有得拖。"""
+        shown = self._shown_size()
+        return shown is not None and (shown[0] > self.width() or shown[1] > self.height())
+
+    def pan(self) -> tuple[int, int]:
+        return self._pan
+
+    def set_pan(self, px: int, py: int) -> None:
+        """设置拖动偏移（自动夹在允许范围内）。(0, 0) = 回到基准位置。"""
+        shown = self._shown_size()
+        if shown is not None:
+            w, h, s = shown
+            lx, ly = self._limits(w, h, s)
+            px = max(lx[0], min(lx[1], int(px)))
+            py = max(ly[0], min(ly[1], int(py)))
+        else:
+            px, py = 0, 0
+        if (px, py) != self._pan:
+            self._pan = (px, py)
+            self.update()
+
+    def _update_cursor(self) -> None:
+        """光标提示：能拖动时显示「手」（拖动中是「抓紧的手」）。
+
+        「显向」开着时左键拖动是切方向，不是拖画面，所以不显示手。
+        只在光标种类真的变了才去设置，避免播放时每一帧都重设光标。
+        """
+        if self._pan_drag is not None:
+            kind = Qt.ClosedHandCursor
+        elif self._can_pan() and not self._overlay_enabled:
+            kind = Qt.OpenHandCursor
+        else:
+            kind = None
+        if kind != self._cursor_kind:
+            self._cursor_kind = kind
+            if kind is None:
+                self.unsetCursor()
+            else:
+                self.setCursor(kind)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_cursor()              # 舞台大小变了，「画面比舞台大」的判断可能变了
+
+    def zoom(self) -> str:
+        return self._zoom
+
+    def set_zoom(self, zoom: str) -> None:
+        """设置缩放档位（"fit" / "1" / "2" / "4"）；不认识的值忽略。"""
+        if zoom in self.ZOOM_STEPS and zoom != self._zoom:
+            self._zoom = zoom
+            self._pan = (0, 0)             # 换了倍数，原来的偏移没有意义了：回到基准位置
+            self._update_cursor()
+            self.update()
+
+    def _step_zoom(self, direction: int) -> None:
+        """往大（+1）/ 往小（-1）切一档，已到头不动；发 zoom_changed 通知界面同步按钮。"""
+        i = self.ZOOM_STEPS.index(self._zoom) + (1 if direction > 0 else -1)
+        i = max(0, min(len(self.ZOOM_STEPS) - 1, i))
+        if self.ZOOM_STEPS[i] != self._zoom:
+            self.set_zoom(self.ZOOM_STEPS[i])
+            self.zoom_changed.emit(self._zoom)
+
+    def _scale(self) -> float:
+        """当前帧该按多少倍画出来。"""
+        if self._zoom != "fit":
+            return float(self._zoom)
+        pix = self._pixmap
+        if pix is None or pix.width() <= 0 or pix.height() <= 0:
+            return 1.0
+        # 适应：只缩小不放大。留 8px 边距，免得角色贴着画布边；最小缩到 5%，防止窗口被拖得很小时缩没了
+        avail_w, avail_h = self.width() - 16, self.height() - 16
+        if avail_w <= 0 or avail_h <= 0:
+            return 1.0                                      # 还没排版好：先按原大小
+        return max(0.05, min(1.0, avail_w / pix.width(), avail_h / pix.height()))
+
+    def wheelEvent(self, event) -> None:
+        """Ctrl + 滚轮：切换缩放档位（适应 → 1× → 2× → 4×）。不按 Ctrl 的滚轮不处理。"""
+        if event.modifiers() & Qt.ControlModifier and event.angleDelta().y() != 0:
+            self._step_zoom(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     # ---------------- 内部：角度 ↔ 方向 ----------------
     @staticmethod
@@ -178,6 +329,15 @@ class _AnimCanvas(QLabel):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
+        # M44.2c：拖动画面。「显向」关着：左键拖；任何时候：中键拖
+        # （「显向」开着时左键拖动是切方向，不能抢）。画面放得下时没得拖，直接放行
+        if ((event.button() == Qt.MiddleButton
+             or (event.button() == Qt.LeftButton and not self._overlay_enabled))
+                and self._can_pan()):
+            self._pan_drag = (event.position(), self._pan)
+            self._update_cursor()
+            event.accept()
+            return
         if self._overlay_enabled and event.button() == Qt.LeftButton:
             pos = event.position()
             self._drag_origin = pos
@@ -194,6 +354,14 @@ class _AnimCanvas(QLabel):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._pan_drag is not None:
+            # 拖动中：鼠标往哪动，画面就跟着往哪动（set_pan 会自动夹住，不会拖出空白）
+            start_pos, start_pan = self._pan_drag
+            pos = event.position()
+            self.set_pan(start_pan[0] + round(pos.x() - start_pos.x()),
+                         start_pan[1] + round(pos.y() - start_pos.y()))
+            event.accept()
+            return
         if not self._overlay_enabled:
             super().mouseMoveEvent(event)
             return
@@ -221,6 +389,11 @@ class _AnimCanvas(QLabel):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._pan_drag is not None and event.button() in (Qt.LeftButton, Qt.MiddleButton):
+            self._pan_drag = None
+            self._update_cursor()
+            event.accept()
+            return
         if self._overlay_enabled and event.button() == Qt.LeftButton:
             pos = event.position()
             if self._drag_origin is not None:
@@ -235,6 +408,14 @@ class _AnimCanvas(QLabel):
             self._drag_last_dir = None
             self.update()
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        """双击：把拖动过的画面放回原位（回到以内容中心为准的基准位置）。"""
+        if self._pan != (0, 0):
+            self.set_pan(0, 0)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     # ---------------- 绘制 ----------------
     def paintEvent(self, event) -> None:
@@ -251,9 +432,17 @@ class _AnimCanvas(QLabel):
                     painter.fillRect(x, y, self._cell, self._cell, brush)
 
         if self._pixmap is not None:
-            x = (self.width() - self._pixmap.width()) // 2
-            y = (self.height() - self._pixmap.height()) // 2
-            painter.drawPixmap(x, y, self._pixmap)
+            s = self._scale()
+            pw, ph = self._pixmap.width(), self._pixmap.height()
+            w, h = max(1, round(pw * s)), max(1, round(ph * s))
+            x, y = self._origin(w, h, s)
+            if (w, h) == (pw, ph):
+                painter.drawPixmap(x, y, self._pixmap)          # 原大小：和以前完全一样
+            else:
+                # 缩小用平滑插值（不然斜边全是锯齿）；放大用最近邻（上面默认关掉了平滑），像素边缘清晰
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, s < 1.0)
+                painter.drawPixmap(QRectF(x, y, w, h), self._pixmap, QRectF(self._pixmap.rect()))
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
 
         # M36：空帧提示——全透明占位图序列，画布中央给出明确警示
         if self._blank_hint and self._pixmap is not None:
@@ -565,6 +754,7 @@ class AnimView(QFrame):
     layer_panel_toggled = Signal(bool)  # M36.2：显示层面板开关变化（上层持久化用）
     export_requested = Signal()  # M45：点了「⤓ 导出」按钮（具体导出由主窗口负责）
     frame_changed = Signal(int)  # M44.2b：画布换到了第几帧（胶片条据此画金色框）
+    zoom_changed = Signal(str)   # M44.2c：缩放档位变了（"fit"/"1"/"2"/"4"），主窗口据此记忆
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -585,6 +775,44 @@ class AnimView(QFrame):
         self._title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._title.setMinimumWidth(0)
         header.addWidget(self._title, 1)
+        # M44.2c：舞台缩放 [适应 | 1× | 2× | 4×]（Ctrl+滚轮也能切）。
+        # 小怪（几十像素）放大 2×/4× 看细节；大图（整张渲染画布）「适应」自动缩小到放得下。
+        zoom_box = QWidget()
+        zoom_lay = QHBoxLayout(zoom_box)
+        zoom_lay.setContentsMargins(0, 0, 0, 0)
+        zoom_lay.setSpacing(0)
+        zoom_style = (
+            "QPushButton { color: #96A1AD; background: #2A2E33; border: 1px solid #3A3F46;"
+            " padding: 0 8px; font-size: 13px; %s }"
+            "QPushButton:hover { color: #E8E4D9; }"
+            "QPushButton:checked { color: #1E2023; background: #D4AF37; border-color: #D4AF37;"
+            " font-weight: 600; }"
+        )
+        self._zoom_group = QButtonGroup(self)               # 互斥：同时只有一档高亮
+        self._zoom_group.setExclusive(True)
+        self._zoom_btns: dict[str, QPushButton] = {}
+        round_l = "border-top-left-radius: 4px; border-bottom-left-radius: 4px;"
+        round_r = "border-top-right-radius: 4px; border-bottom-right-radius: 4px;"
+        for key, text, corner in (("fit", "适应", round_l), ("1", "1×", ""), ("2", "2×", ""),
+                                  ("4", "4×", round_r)):
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(zoom_style % corner)
+            self._zoom_group.addButton(btn)
+            zoom_lay.addWidget(btn)
+            self._zoom_btns[key] = btn
+        self._zoom_btns["fit"].setChecked(True)
+        self._zoom_btns["fit"].setToolTip("适应：画面比舞台大时缩小到刚好放下（小图不放大）")
+        self._zoom_btns["1"].setToolTip("原大小")
+        self._zoom_btns["2"].setToolTip("放大 2 倍（最近邻，像素边缘清晰）")
+        self._zoom_btns["4"].setToolTip("放大 4 倍（最近邻，像素边缘清晰）")
+        zoom_box.setToolTip("缩放（也可以按住 Ctrl 滚动鼠标滚轮）\n"
+                            "放大后画面比舞台大：按住鼠标左键拖动画面（「显向」开着时改用鼠标中键拖），双击恢复")
+        header.addWidget(zoom_box)
+        self._zoom_group.buttonToggled.connect(self._on_zoom_button_toggled)
+
         self._export_btn = QPushButton("⤓ 导出")
         self._export_btn.setToolTip("把当前动画导出成 GIF / APNG（快捷键：Ctrl+E）\n"
                                     "叠层、穿戴和预览完全一样")
@@ -640,6 +868,7 @@ class AnimView(QFrame):
         host_lay.setContentsMargins(0, 0, 0, 0)
         self._canvas = _AnimCanvas()
         self._canvas.direction_overlay_clicked.connect(self.direction_overlay_clicked)
+        self._canvas.zoom_changed.connect(self._on_canvas_zoom_changed)   # Ctrl+滚轮 → 同步按钮
         host_lay.addWidget(self._canvas)
         canvas_host.installEventFilter(self)
 
@@ -759,6 +988,7 @@ class AnimView(QFrame):
         self._index = 0
         self._fps = 12
         self._on_fps_changed(12)
+        self._pending_box: tuple[int, int, int, int] | None = None   # M44.2c：解码中累计的内容范围
         self._pending_frames: list[QPixmap] = []   # 新序列解码中缓存（整体替换用）
         self._pending_labels: list[str] = []
         self._resume_paused = False                 # M24 自动刷新：解码后恢复暂停态（一次性）
@@ -795,6 +1025,38 @@ class AnimView(QFrame):
         if old is not None:
             old.setParent(None)
         self._matrix_scroll.setWidget(widget)
+
+    # ---------------- M44.2c：舞台标题行 ----------------
+    def add_stage_toggle(self, widget: QWidget) -> None:
+        """往舞台标题行放一个只影响舞台显示的开关（如「画布对齐」），排在标题右边、棋盘格前面。"""
+        self._header.insertWidget(1, widget)
+
+    def set_zoom(self, zoom: str) -> None:
+        """由程序设置缩放档位（启动时恢复上次的选择）。不发 zoom_changed 信号。"""
+        if zoom not in self._zoom_btns:
+            return
+        self._zoom_group.blockSignals(True)
+        self._zoom_btns[zoom].setChecked(True)
+        self._zoom_group.blockSignals(False)
+        self._canvas.set_zoom(zoom)
+
+    def zoom(self) -> str:
+        return self._canvas.zoom()
+
+    def _on_zoom_button_toggled(self, btn, checked: bool) -> None:
+        """用户点了缩放按钮。互斥按钮组切换时先发「旧的弹起」再发「新的按下」，只处理后一次。"""
+        if not checked:
+            return
+        key = next(k for k, b in self._zoom_btns.items() if b is btn)
+        self._canvas.set_zoom(key)
+        self.zoom_changed.emit(key)
+
+    def _on_canvas_zoom_changed(self, zoom: str) -> None:
+        """Ctrl+滚轮在画布里切了档位 → 把按钮的高亮同步过去，并通知主窗口记忆。"""
+        self._zoom_group.blockSignals(True)
+        self._zoom_btns[zoom].setChecked(True)
+        self._zoom_group.blockSignals(False)
+        self.zoom_changed.emit(zoom)
 
     def dock_side_panels(self) -> tuple[QWidget | None, "PartToggles", QLabel]:
         """M44 阶段 2a：把按钮矩阵和显示层面板交出来，放到右栏检查器里。
@@ -1087,6 +1349,7 @@ class AnimView(QFrame):
             return
 
         self._title.setText("B · GIF 动画预览 · 解码中…")
+        self._pending_box = None
         self._pending_frames = []
         self._pending_labels = []
         self._canvas.set_blank_hint(False)   # M36：新序列解码前清掉旧空帧提示
@@ -1162,6 +1425,15 @@ class AnimView(QFrame):
             return
         self._pending_frames.append(_img_to_pixmap(img))
         self._pending_labels.append(label)
+        # M44.2c：累计「有内容的范围」（所有帧的并集），解码完用它的中心当显示焦点
+        try:
+            box = img.getchannel("A").getbbox()          # 透明的地方不算；整张全透明得到 None
+        except (ValueError, AttributeError):              # 没有透明通道：当作整张都有内容
+            box = (0, 0, img.width, img.height)
+        if box is not None:
+            b = self._pending_box
+            self._pending_box = box if b is None else (
+                min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3]))
 
     def _on_done(self, total: int) -> None:
         if self._worker is None or self.sender() is not self._worker:
@@ -1170,6 +1442,8 @@ class AnimView(QFrame):
         self._labels = self._pending_labels
         self._pending_frames = []
         self._pending_labels = []
+        box, self._pending_box = self._pending_box, None
+        self._canvas.set_focus(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) if box else None)
         # M36：整条序列全透明 → 画布中央显示空帧警示，标题同步标注
         all_blank = getattr(self._worker, "all_blank", False)
         self._canvas.set_blank_hint(all_blank and bool(self._frames))
