@@ -9,14 +9,16 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QSettings, Qt, QTimer, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressDialog, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .core.blankcheck import blank_sequences
 from .core import compose      # M45：叠层配方（叠哪些层、穿戴什么）
 from .core.export import default_output_dir, is_inside, safe_name   # M45：动画导出
-from .core.export.batch import plan_combos, planned_paths             # M45：批量导出计划
+from .core.export.batch import plan_combos, planned_dirs_paths, planned_paths   # M45：批量导出计划
+from .core.export.multi import (MultiTarget, count_outputs, planned_outputs,    # M46：批量导出多个角色
+                                default_look as multi_default_look)
 from .core.cleanup import (
     CleanupItem,
     cleanup_target_parts,
@@ -33,7 +35,8 @@ from .ui.button_matrix import ButtonMatrix
 from .ui.cleanup_dialog import CleanupConfirmDialog
 from .ui.drop_zone import DropZone
 from .ui.export_dialog import ExportDialog      # M45：导出弹窗
-from .ui.export_worker import BatchExportWorker, ExportWorker      # M45：导出后台线程
+from .ui.export_worker import BatchExportWorker, ExportWorker, MultiExportWorker      # M45：导出后台线程
+from .ui.multi_export_dialog import MultiExportDialog   # M46：批量导出多个角色的弹窗
 from .ui.grid_view import GridView
 from .ui.ad_matrix import StatsCard   # M44.3：右栏「帧数账目」（取代悬浮 HUD）
 from .ui.inspector import INSPECTOR_DEFAULT_WIDTH, Inspector   # M44.2a：右栏检查器
@@ -287,6 +290,7 @@ class MainWindow(QMainWindow):
         self.part_list.pick_namemap.connect(self._pick_map_file)
         self.part_list.clean_extra_requested.connect(self._on_part_list_clean_extra_requested)
         self.part_list.export_requested.connect(self._on_part_list_export_requested)   # M45
+        self.part_list.batch_export_requested.connect(self._on_multi_export_requested)  # M46
         splitter.addWidget(self.part_list)
 
         right = QWidget()
@@ -421,6 +425,7 @@ class MainWindow(QMainWindow):
             ("Home", lambda: self.anim_view.goto_edge(last=False)),
             ("End", lambda: self.anim_view.goto_edge(last=True)),
             ("Ctrl+E", self._on_export_requested),        # M45：导出当前动画
+            ("Ctrl+Shift+E", self._on_multi_export_requested),   # M46：批量导出多个角色
         ]
         self._shortcuts: list[QShortcut] = []
         for keys, handler in bindings:
@@ -1764,6 +1769,13 @@ class MainWindow(QMainWindow):
         ctx, look = self._compose_ctx(), self._look_snapshot(self._group)
         all_items = plan_combos(job["target"], look, ctx)
         dir_items = [c for c in all_items if c[0] == d]
+
+        def describe(dd: str, aa: str) -> tuple[int, str]:
+            """弹窗里换了方向/动作：算出这个动画有几帧、叠了哪些层（刷新弹窗上方的说明）。"""
+            st = compose.build_stack(job["target"], dd, aa, look, ctx)
+            n = max((len(layer) for layer in st.layers), default=0)
+            return n, " · ".join(self._layer_display_names(st.part_keys))
+
         dlg = ExportDialog(
             self,
             name=job["name"].replace("_", " · ", 1),
@@ -1775,13 +1787,26 @@ class MainWindow(QMainWindow):
             settings=self._settings,
             scopes={"direction": len(dir_items), "all": len(all_items)},
             scope=scope, direction=d, action=a,
+            showcase_actions=[c[1] for c in dir_items],      # 展示合集可勾选的动作（模板顺序）
+            combos=all_items, describe=describe,             # 弹窗里可以直接换方向 / 动作
+            frame_index=self.anim_view.current_index(),      # 「各方向拼一张」默认取预览当前这一帧
         )
         if dlg.exec() != QDialog.Accepted:
             return
         opts = dlg.options()
-        if dlg.scope() != "current":
+        # 弹窗里换了方向 / 动作：按用户最后选的重新算一份叠层配方（和预览用同一份代码）
+        d, a = dlg.direction(), dlg.action()
+        if (d, a) != (job["direction"], job["action"]):
+            stack = compose.build_stack(job["target"], d, a, self._look_for(self._group), ctx)
+            job = dict(job, direction=d, action=a, stack=stack,
+                       frames=max((len(layer) for layer in stack.layers), default=0))
+        dir_items = [c for c in all_items if c[0] == d]
+        dirs_mode = opts.fmt == "strip" and opts.strip_mode == "dirs"     # 横条图「各方向拼一张」
+        if dlg.scope() != "current" or dirs_mode:
             self._start_batch_export(job, dlg.scope(), all_items, dir_items, look, ctx, opts,
-                                     dlg.output_dir(), Path(root))
+                                     dlg.output_dir(), Path(root),
+                                     sc_actions=dlg.showcase_actions(), sc_label=dlg.label_enabled(),
+                                     action=a)
             return
         out_path = dlg.output_path()
         # 输出到扫描目录里面：会触发自动刷新重扫（M24），APNG 还可能被当成资源扫进来
@@ -1793,7 +1818,8 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.Yes:
                 return
         if out_path.exists():
-            ans = QMessageBox.question(self, "导出动画", f"文件已存在，覆盖吗？\n{out_path}")
+            kind = "文件夹" if opts.fmt == "pngseq" else "文件"          # PNG 序列输出的是文件夹
+            ans = QMessageBox.question(self, "导出动画", f"{kind}已存在，覆盖吗？\n{out_path}")
             if ans != QMessageBox.Yes:
                 return
         # 「按内容裁剪」时一律按原始画布渲染再裁：不同方向/动作之间角色位置不跳；
@@ -1810,7 +1836,13 @@ class MainWindow(QMainWindow):
 
     def _on_export_done(self, path: str, info: dict) -> None:
         w, h = info["size"]
-        msg = f"{info['frames']} 帧 · {w}×{h} · {info['fps']:g} fps"
+        is_seq = bool(info.get("sequence"))                 # PNG 序列：输出的是文件夹，没有帧率
+        if is_seq:
+            msg = f"{info['frames']} 张 PNG · {w}×{h}"
+        elif info.get("strip"):                             # 横条图：一张长图，没有帧率
+            msg = f"横条图 {info['frames']} 帧 · {w}×{h}"
+        else:
+            msg = f"{info['frames']} 帧 · {w}×{h} · {info['fps']:g} fps"
         self.statusBar().showMessage(f"⤓ 已导出 {Path(path).name}（{msg}）", 8000)
         box = QMessageBox(self)
         box.setWindowTitle("导出完成")
@@ -1819,7 +1851,8 @@ class MainWindow(QMainWindow):
         box.addButton("关闭", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is open_btn:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+            folder = Path(path) if is_seq else Path(path).parent      # PNG 序列：直接打开那个文件夹
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_export_failed(self, reason: str) -> None:
         self.statusBar().showMessage(f"⤓ 导出失败：{reason}", 8000)
@@ -1828,10 +1861,22 @@ class MainWindow(QMainWindow):
     # ---------------- M45 阶段 C：批量导出 ----------------
     def _start_batch_export(self, job: dict, scope: str, all_items: list, dir_items: list,
                             look: compose.LookConfig, ctx: compose.ComposeContext, opts,
-                            out_dir: Path, root: Path) -> None:
-        """批量导出：检查输出位置 / 已存在的文件 → 后台逐个导出 → 进度条 → 完成报告。"""
-        showcase = scope == "showcase"
-        items = all_items if scope == "all" else dir_items
+                            out_dir: Path, root: Path, sc_actions: list[str] | None = None,
+                            sc_label: bool = False, action: str | None = None) -> None:
+        """批量导出：检查输出位置 / 已存在的文件 → 后台逐个导出 → 进度条 → 完成报告。
+
+        sc_actions：展示合集里勾选的动作（None / 空 = 全部）；sc_label：合集每一段左上角标出动作名。
+        """
+        # 「各方向拼一张」（横条图的另一种排法）：每个动作出一张图，里面是各方向的同一帧。
+        # 当前动画 = 只导出当前这个动作；整个角色 = 每个动作各一张
+        dirs_mode = opts.fmt == "strip" and opts.strip_mode == "dirs"
+        showcase = scope == "showcase" and not dirs_mode
+        if dirs_mode:
+            items = all_items if scope == "all" else [c for c in all_items if c[1] == action]
+        else:
+            items = all_items if scope == "all" else dir_items
+        if showcase and sc_actions:
+            items = [c for c in items if c[1] in sc_actions]
         if not items:
             self.statusBar().showMessage("⤓ 导出：没有可导出的方向×动作", 4000)
             return
@@ -1844,22 +1889,28 @@ class MainWindow(QMainWindow):
                 "导出期间会反复触发自动刷新，导出的文件也可能被当成资源扫进来。\n仍要导出到这里吗？")
             if ans != QMessageBox.Yes:
                 return
-        exist = [p for p in planned_paths(items, out_dir, name, opts.ext, showcase) if p.exists()]
+        if dirs_mode:
+            planned = planned_dirs_paths(items, out_dir, name, opts.ext, opts.dirs_frame + 1)
+        else:
+            planned = planned_paths(items, out_dir, name, opts.ext, showcase, opts.tag)
+        exist = [p for p in planned if p.exists()]
         if exist:
+            kind = "文件夹" if opts.fmt == "pngseq" else "文件"          # PNG 序列：每个动画是一个文件夹
             ans = QMessageBox.question(
                 self, "导出动画",
-                f"有 {len(exist)} 个文件已存在，例如：\n{exist[0]}\n\n覆盖这些文件吗？")
+                f"有 {len(exist)} 个{kind}已存在，例如：\n{exist[0]}\n\n覆盖这些{kind}吗？")
             if ans != QMessageBox.Yes:
                 return
         # 「按内容裁剪」时一律按原始画布渲染再裁（同单个导出）
         canvas_align = True if opts.crop_padding is not None else self._canvas_align
 
         worker = BatchExportWorker(job["target"], items, look, ctx, opts, out_dir, name,
-                                   canvas_align, showcase, self)
+                                   canvas_align, showcase, self, labels=sc_label,
+                                   dirs_frame=opts.dirs_frame if dirs_mode else None)
         self._export_worker = worker
         # 进度条：可取消。取消 = 请求线程在「下一项开始前」停下，已写好的文件保留
-        n = 1 if showcase else len(items)
-        progress = QProgressDialog("准备导出…", "取消", 0, len(items), self)
+        n = len(planned) if (dirs_mode or showcase) else len(items)
+        progress = QProgressDialog("准备导出…", "取消", 0, max(1, n), self)
         progress.setWindowTitle("导出动画")
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
@@ -1871,6 +1922,105 @@ class MainWindow(QMainWindow):
         worker.report_ready.connect(self._on_batch_done)
         worker.failed.connect(self._on_batch_failed)
         self.statusBar().showMessage(f"⤓ 正在批量导出 {name}（{n} 个文件）…")
+        progress.show()
+        worker.start()
+
+    # ---------------- M46：批量导出多个角色 ----------------
+    def _multi_targets(self, keys: list[str]) -> list[MultiTarget]:
+        """把左栏筛选出来的资源组整理成批量导出的清单（每个角色算好「能导出哪些方向×动作」）。
+
+        用默认叠层算（和真正导出时一致），所以这里列出的组合数就是导出时的组合数。
+        """
+        ctx, look = self._compose_ctx(), multi_default_look()
+        by_key = {g.key: g for g in (self._result.groups if self._result is not None else [])}
+        out: list[MultiTarget] = []
+        for k in keys:
+            g = by_key.get(k)
+            if g is None:
+                continue
+            try:
+                combos = plan_combos(g, look, ctx)
+            except Exception:                    # 某个组的数据有问题：列出来但标「无可导出内容」，别让整个弹窗打不开
+                combos = []
+            name = self._export_name(g)
+            out.append(MultiTarget(key=g.key, target=g, name=name, short=g.res_id,
+                                   label=name.replace("_", " · ", 1), combos=combos))
+        return out
+
+    def _on_multi_export_requested(self) -> None:
+        """左栏「⤓」按钮 / 右键菜单 / Ctrl+Shift+E：批量导出左栏当前筛选出来的全部资源。"""
+        if self._result is None or not self._result.groups:
+            self.statusBar().showMessage("⤓ 批量导出：请先加载资源目录", 4000)
+            return
+        if self._export_worker is not None and self._export_worker.isRunning():
+            self.statusBar().showMessage("⤓ 上一个导出还没完成，请稍等", 4000)
+            return
+        keys = self.part_list.visible_group_keys()
+        if not keys:
+            self.statusBar().showMessage("⤓ 批量导出：左栏当前没有资源（检查一下搜索框 / 分类筛选）", 4000)
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)          # 几百个资源要先算一遍能导出什么，稍等一下
+        try:
+            targets = self._multi_targets(keys)
+        finally:
+            QApplication.restoreOverrideCursor()
+        root = self._last_folder or self._result.root
+        tpl = self._tpl
+        dlg = MultiExportDialog(
+            self, targets=targets,
+            tpl_dirs=list(tpl.directions) if tpl else [], tpl_actions=list(tpl.actions) if tpl else [],
+            fps=self.anim_view._fps, default_dir=default_output_dir(Path(root)),
+            settings=self._settings, frame_index=0,
+        )
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._start_multi_export(dlg, Path(root))
+
+    def _start_multi_export(self, dlg: MultiExportDialog, root: Path) -> None:
+        """弹窗点了「导出」之后：检查输出位置 / 已存在的文件 → 后台逐个角色导出 → 进度条 → 完成报告。"""
+        opts, sel, scope = dlg.options(), dlg.selected_targets(), dlg.scope()
+        dirs, acts = dlg.dirs_filter(), dlg.actions_filter()
+        flat, short, skip = dlg.flat(), dlg.short_names(), dlg.skip_existing()
+        out_dir = dlg.output_dir()
+        n = count_outputs(sel, opts, scope, dirs, acts)
+        if n == 0:
+            self.statusBar().showMessage("⤓ 批量导出：没有可导出的方向×动作", 4000)
+            return
+        if is_inside(out_dir, root):
+            ans = QMessageBox.question(
+                self, "批量导出",
+                f"输出位置在正在浏览的资源目录里面：\n{out_dir}\n\n"
+                "导出期间会反复触发自动刷新，导出的文件也可能被当成资源扫进来。\n仍要导出到这里吗？")
+            if ans != QMessageBox.Yes:
+                return
+        if not skip:
+            exist = [p for p in planned_outputs(sel, opts, scope, out_dir, dirs, acts, flat, short) if p.exists()]
+            if exist:
+                kind = "文件夹" if opts.fmt == "pngseq" else "文件"
+                ans = QMessageBox.question(
+                    self, "批量导出",
+                    f"有 {len(exist)} 个{kind}已存在，例如：\n{exist[0]}\n\n覆盖这些{kind}吗？\n"
+                    f"（想接着上次继续，选「否」，回到弹窗勾上「已存在的文件直接跳过」再导出）")
+                if ans != QMessageBox.Yes:
+                    return
+        # 「按内容裁剪」时一律按原始画布渲染再裁（同单个导出）
+        canvas_align = True if opts.crop_padding is not None else self._canvas_align
+        worker = MultiExportWorker(sel, self._compose_ctx(), opts, out_dir, self, scope=scope, dirs=dirs,
+                                   actions=acts, flat=flat, short=short, skip_existing=skip,
+                                   canvas_align=canvas_align, labels=dlg.label_enabled())
+        self._export_worker = worker
+        progress = QProgressDialog("准备导出…", "取消", 0, max(1, n), self)
+        progress.setWindowTitle("批量导出")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(worker.requestInterruption)
+        self._export_progress = progress
+        worker.progress.connect(self._on_batch_progress)
+        worker.report_ready.connect(self._on_batch_done)
+        worker.failed.connect(self._on_batch_failed)
+        self.statusBar().showMessage(f"⤓ 正在批量导出 {len(sel)} 个角色（{n} 个文件）…")
         progress.show()
         worker.start()
 
@@ -1904,8 +2054,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("导出完成" if not rep.cancelled else "导出已取消")
         box.setIcon(QMessageBox.Warning if rep.failed else QMessageBox.Information)
-        box.setText(f"{rep.summary()}\n\n输出文件夹：\n{rep.folder}")
-        if rep.skipped or rep.failed:
+        extra = f"\n（另有 {len(rep.notes)} 条提示，点「显示详细信息」查看）" if getattr(rep, "notes", None) else ""
+        box.setText(f"{rep.summary()}{extra}\n\n输出文件夹：\n{rep.folder}")
+        if rep.skipped or rep.failed or getattr(rep, "notes", None):
             box.setDetailedText(rep.details())               # 点「显示详细信息」展开，不占屏幕
         open_btn = box.addButton("打开文件夹", QMessageBox.AcceptRole)
         box.addButton("关闭", QMessageBox.RejectRole)

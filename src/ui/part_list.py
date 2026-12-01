@@ -47,6 +47,7 @@ class PartList(QFrame):
     pick_namemap = Signal()         # 点击「📖 选择匹配表」按钮时触发，app 打开文件选择
     clean_extra_requested = Signal(str)  # M43：左栏右键清理多余动作（传树项 key）
     export_requested = Signal(str)       # M45：左栏右键「导出该资源全部动画」（传树项 key）
+    batch_export_requested = Signal()    # M46：点「⤓」按钮 / 右键「批量导出当前筛选的资源」（导出多个角色）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,6 +94,19 @@ class PartList(QFrame):
         )
         self.map_btn.clicked.connect(lambda: self.pick_namemap.emit())
         filter_row.addWidget(self.map_btn)
+
+        # 「⤓」按钮：批量导出当前筛选出来的全部资源（M46）。先用上面的搜索框 / 下面的分类筛好，再点它
+        self.batch_btn = QPushButton("⤓")
+        self.batch_btn.setFixedWidth(28)
+        self.batch_btn.setToolTip("批量导出当前筛选出来的全部资源（横条图 / 动画）\n"
+                                  "先用搜索框或分类筛好，再点这里  ·  快捷键 Ctrl+Shift+E")
+        self.batch_btn.setStyleSheet(
+            "QPushButton { background: #2A2E33; border: 1px solid #3A3F46; border-radius: 6px;"
+            " color: #96A1AD; padding: 4px 0; font-size: 13px; }"
+            "QPushButton:hover { border-color: #D4AF37; color: #D4AF37; }"
+        )
+        self.batch_btn.clicked.connect(lambda: self.batch_export_requested.emit())
+        filter_row.addWidget(self.batch_btn)
         layout.addLayout(filter_row)
 
         # 分类 chips 行（M21）：过滤框正下方，流式换行；只显示当前结果存在的分类
@@ -405,6 +419,16 @@ class PartList(QFrame):
                     self.tree.setCurrentItem(child)
                     return
 
+    def visible_group_keys(self) -> list[str]:
+        """当前筛选（搜索文字 + 分类）后看得见的资源组的 key（不带 GRP: 前缀），按左栏显示顺序。"""
+        keys: list[str] = []
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            key = item.data(0, Qt.UserRole) or ""
+            if not item.isHidden() and key.startswith("GRP:"):
+                keys.append(key[4:])
+        return keys
+
     def current_key(self) -> str | None:
         """当前选中项的 key（如 GRP:50103101 或 50103101_weapon），无选中返回 None。"""
         items = self.tree.selectedItems()
@@ -531,6 +555,9 @@ class PartList(QFrame):
         menu.addSeparator()
         menu.addAction("⤓ 导出该资源全部动画…",
                        lambda _=False, k=key: self.export_requested.emit(k))
+        n_vis = len(self.visible_group_keys())
+        menu.addAction(f"⤓ 批量导出当前筛选的 {n_vis} 个资源…",
+                       lambda _=False: self.batch_export_requested.emit())
 
         if self._tpl is not None:
             extra_items = []
