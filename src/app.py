@@ -36,6 +36,9 @@ from .ui.export_dialog import ExportDialog      # M45：导出弹窗
 from .ui.export_worker import BatchExportWorker, ExportWorker      # M45：导出后台线程
 from .ui.grid_view import GridView
 from .ui.inspector import INSPECTOR_DEFAULT_WIDTH, Inspector   # M44.2a：右栏检查器
+
+# M44.2b：A 区胶片条默认高度（标题行 + 一排约 110px 高的缩略图）
+STRIP_DEFAULT_H = 190
 from .ui.part_list import PartList
 from .ui.template_editor import TemplateEditorDialog
 
@@ -191,9 +194,14 @@ class MainWindow(QMainWindow):
         # M44.1 修复：Windows 注册表把布尔值存成字符串 "true"/"false"，
         # 旧写法 bool("false") 结果是 True → 只要保存过一次，重启后总是自适应。
         # 加 type=bool 让 QSettings 自己正确转换。
+        # M44.2b：多了「胶片」模式。规则：
+        #   - grid/fit_mode 为真 → 自适应（兼容旧版本的记忆）
+        #   - 否则看 grid/mode（"orig" 原图 / "strip" 胶片）
+        #   - 都没有（第一次用）→ 胶片（新布局下 A 区在舞台下方，胶片最合适）
         saved_fit = bool(self._settings.value("grid/fit_mode", False, type=bool))
-        if saved_fit:
-            self.grid_view._mode_btn.setChecked(True)    # 两段式按钮互斥，原图会自动弹起
+        saved_mode = self._settings.value("grid/mode", "", type=str)
+        mode = "fit" if saved_fit else (saved_mode if saved_mode in ("orig", "strip") else "strip")
+        self.grid_view.set_mode(mode)                # 启动恢复：不发信号，不改刚恢复好的高度
         # 重启恢复：自动重新扫描上次拖入的目录
         if self._last_folder is not None and self._tpl is not None:
             self._on_folder_dropped(self._last_folder)
@@ -313,8 +321,21 @@ class MainWindow(QMainWindow):
         self.anim_view.layer_panel_toggled.connect(self._on_layer_panel_toggled)
         # M45：B 区标题行「⤓ 导出」
         self.anim_view.export_requested.connect(self._on_export_requested)
-        panes.addWidget(self.grid_view)
-        panes.addWidget(self.anim_view)
+        # M44 阶段 2b：A 区（序列帧）不再单独占一列，放到 B 区舞台**下方**，默认是一行「胶片条」。
+        # 中间区域 = 上下两块（可拖动分隔线调高矮）：上 = B 区舞台，下 = A 区胶片条 / 网格
+        self._center = QSplitter(Qt.Vertical)
+        self._center.setChildrenCollapsible(False)
+        self._center.setHandleWidth(4)
+        self._center.addWidget(self.anim_view)
+        self._center.addWidget(self.grid_view)
+        self._center.setStretchFactor(0, 1)           # 窗口变高时多出来的给舞台
+        self._center.setStretchFactor(1, 0)
+        self._strip_h = STRIP_DEFAULT_H               # 胶片模式下 A 区的高度（切到网格再切回来时恢复）
+        # B 区换帧 → 胶片条金框跟着走；暂停/逐帧时自动滚到看得见（播放时不拽，方便手动往后翻）
+        self.anim_view.frame_changed.connect(
+            lambda i: self.grid_view.set_current(i, follow=not self.anim_view.is_playing()))
+        self.grid_view.mode_changed.connect(self._on_grid_mode_changed)
+        panes.addWidget(self._center)
 
         # M44 阶段 2a：右栏检查器——方向/动作按钮 + 显示层/穿戴，从 B 区里搬出来放最右边一列，
         # B 区画布只放动画本身（不再被按钮列和显示层面板挡住）
@@ -333,9 +354,8 @@ class MainWindow(QMainWindow):
         self.anim_view.layer_panel_toggled.connect(self._layer_section.set_expanded)
         panes.addWidget(self.inspector)
 
-        panes.setStretchFactor(0, 5)
-        panes.setStretchFactor(1, 4)
-        panes.setStretchFactor(2, 0)                  # 拉宽窗口时右栏不跟着变宽，多出来的给 A/B
+        panes.setStretchFactor(0, 1)
+        panes.setStretchFactor(1, 0)                  # 拉宽窗口时右栏不跟着变宽，多出来的给舞台
         right_layout.addWidget(panes, 1)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
@@ -344,15 +364,19 @@ class MainWindow(QMainWindow):
         # 3列宽度：优先从 QSettings 恢复，否则用默认值
         # QSettings 返回 QVariantList，需显式转 list[int]（PySide6 类型严格）
         saved_splitter = self._settings.value("layout/splitter", None)
-        saved_panes = self._settings.value("layout/panes", None)
+        saved_panes = self._settings.value("layout/panes2", None)     # M44.2b：[中间, 右栏]
+        saved_center = self._settings.value("layout/center", None)    # M44.2b：[舞台, A 区]
         splitter.setSizes([int(x) for x in saved_splitter] if saved_splitter else [220, 1060])
-        # M44.2a：现在是 A | B | 右栏 三段。旧版本只存了 A、B 两段 → 保留用户的 A/B 宽度，右栏用默认宽
+        # M44.2b：中间区域现在是「中间（舞台+胶片条） | 右栏」两列。
+        # 旧版本存的 layout/panes 是「A | B | 右栏」三列，含义不同，直接不用（只是回到默认宽度，不报错）
         sizes = [int(x) for x in saved_panes] if saved_panes else []
-        if len(sizes) == 2:
-            sizes.append(INSPECTOR_DEFAULT_WIDTH)
-        if len(sizes) != 3:
-            sizes = [400, 480, INSPECTOR_DEFAULT_WIDTH]   # B 区是看动画的主舞台，默认给宽一点
+        if len(sizes) != 2 or min(sizes) <= 0:
+            sizes = [880, INSPECTOR_DEFAULT_WIDTH]
         panes.setSizes(sizes)
+        csizes = [int(x) for x in saved_center] if saved_center else []
+        if len(csizes) != 2 or min(csizes) <= 0:
+            csizes = [600, STRIP_DEFAULT_H]
+        self._center.setSizes(csizes)
 
         root.addWidget(splitter, 1)
         self.setCentralWidget(central)
@@ -1034,6 +1058,27 @@ class MainWindow(QMainWindow):
     def _on_hud_toggled(self, visible: bool) -> None:
         self._settings.setValue("hud/visible", visible)
         self._settings.sync()
+
+    def _on_grid_mode_changed(self, mode: str) -> None:
+        """M44.2b：A 区切换显示模式时，自动调整它占的高度。
+
+        - 切到「胶片」：A 区恢复成一条（上次胶片条的高度），舞台拿回空间
+        - 切到「原图 / 自适应」：A 区要看整页网格，至少给到中间区域的 55%；
+          切走前先记下胶片条的高度，切回来时恢复
+        用户之后仍可以拖动分隔线自己调。
+        """
+        sizes = self._center.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return                                    # 还没显示出来，不调
+        if mode == "strip":
+            strip = min(self._strip_h, total - 160)   # 舞台至少留 160px
+            self._center.setSizes([total - strip, strip])
+        else:
+            if sizes[1] < total * 0.4:                # 当前还是一条胶片条的高度 → 记下，再拉高
+                self._strip_h = sizes[1]
+                grid = int(total * 0.55)
+                self._center.setSizes([total - grid, grid])
 
     def _on_matrix_section_toggled(self, expanded: bool) -> None:
         """M44.2a：右栏「方向 × 动作」区块折叠/展开 → 记住（QSettings）。"""
@@ -1853,7 +1898,8 @@ class MainWindow(QMainWindow):
         """关闭时保存布局宽度 + 最近拖入目录 + 选中项 + A区模式到 QSettings。"""
         self._shutdown_workers()      # 停掉所有后台线程（导出、A/B 区解码、空帧抽样）
         self._settings.setValue("layout/splitter", self._splitter.sizes())
-        self._settings.setValue("layout/panes", self._panes.sizes())
+        self._settings.setValue("layout/panes2", self._panes.sizes())      # M44.2b：[中间, 右栏]
+        self._settings.setValue("layout/center", self._center.sizes())     # M44.2b：[舞台, A 区]
         if self._last_folder is not None:
             self._settings.setValue("last/folder", str(self._last_folder))
         sel = self.part_list.current_key()
@@ -1861,4 +1907,5 @@ class MainWindow(QMainWindow):
             self._settings.setValue("last/selection", sel)
         # A区「原图/自适应」模式
         self._settings.setValue("grid/fit_mode", self.grid_view._mode_btn.isChecked())
+        self._settings.setValue("grid/mode", self.grid_view.mode())         # M44.2b：原图 / 自适应 / 胶片
         super().closeEvent(event)

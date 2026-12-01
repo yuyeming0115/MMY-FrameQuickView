@@ -5,6 +5,12 @@
 - 解码/合成放在 QThread 后台，避免卡 UI（逐帧解码见 imageops 注释）
 - 点击某帧 → frame_clicked(index)（M3 接 B 区跳转）
 - 布局采用 FlowLayout：按帧实际尺寸从左到右流动排列，视口宽度不足时自动换行
+
+M44 阶段 2b：三种显示模式（标题行右边的三段式按钮）
+- 原图：100% 原尺寸，超出时滚动（尊重「画布对齐」开关）
+- 自适应：全部帧一屏显示（按内容裁剪）
+- 胶片：一行横排、横向滚动，缩略图高度跟着面板高度走（按内容裁剪）——放在 B 区舞台下方当「进度条」用：
+  当前播放到的帧有金色框（B 区每换一帧通知一次 set_current），点击某帧 = B 区跳到这一帧并暂停
 """
 from __future__ import annotations
 
@@ -12,7 +18,7 @@ import math
 import numpy as np
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QPoint, QSize, QRect, Signal
+from PySide6.QtCore import QEvent, Qt, QPoint, QSize, QRect, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem, QPushButton,
@@ -143,6 +149,7 @@ class _FrameCell(QFrame):
         self._image = None                      # PIL.Image 原图
         self._label_text = ""
         self._cell_size: QSize | None = None  # 统一格子尺寸（含标签）
+        self._current = False                   # M44.2b：是不是 B 区当前播放到的帧（画金色框）
         self.setStyleSheet(
             "_FrameCell { background: transparent; border: 1px solid transparent; border-radius: 4px; }"
             "_FrameCell:hover { background: rgba(212, 175, 55, 0.08); border-color: rgba(212, 175, 55, 0.3); }"
@@ -159,6 +166,12 @@ class _FrameCell(QFrame):
 
     def set_label(self, text: str) -> None:
         self._label_text = text
+
+    def set_current(self, current: bool) -> None:
+        """M44.2b：标记为「当前帧」——画金色框（只在状态变化时重画，播放时开销很小）。"""
+        if self._current != current:
+            self._current = current
+            self.update()
 
     def set_cell_size(self, size: QSize) -> None:
         """统一格子尺寸（图片区 + 标签区）。所有 cell 用同一尺寸保证对齐。"""
@@ -251,10 +264,22 @@ class _FrameCell(QFrame):
         p.setFont(font)
         p.drawText(label_rect, Qt.AlignCenter, self._label_text)
 
+        # M44.2b：当前帧——金色 2px 圆角框（和左栏、按钮的「选中=金色」一致）
+        if self._current:
+            from PySide6.QtGui import QPen
+            p.setPen(QPen(QColor("#D4AF37"), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRect(1, 1, rect.width() - 2, rect.height() - 2), 4, 4)
+
+
+# M44.2b：胶片模式在面板还没显示出来（高度为 0，比如测试里窗口没 show）时用的缩略图格子高度
+STRIP_FALLBACK_H = 130
+
 
 class GridView(QFrame):
     frame_clicked = Signal(int)
     frame_copied = Signal(str)
+    mode_changed = Signal(str)   # M44.2b：用户切换了显示模式（"orig" / "fit" / "strip"）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -288,8 +313,11 @@ class GridView(QFrame):
         )
         self._orig_btn = QPushButton("原图")
         self._mode_btn = QPushButton("自适应")
+        # M44.2b：第三个模式「胶片」——一行横排，放在 B 区下方当进度条用
+        self._strip_btn = QPushButton("胶片")
         for btn, corner in ((self._orig_btn, "border-top-left-radius: 4px; border-bottom-left-radius: 4px;"),
-                            (self._mode_btn, "border-top-right-radius: 4px; border-bottom-right-radius: 4px;")):
+                            (self._mode_btn, ""),          # 中间那个不圆角，三个拼起来像一整条
+                            (self._strip_btn, "border-top-right-radius: 4px; border-bottom-right-radius: 4px;")):
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFixedHeight(24)
@@ -298,14 +326,17 @@ class GridView(QFrame):
             header.addWidget(btn)
         self._orig_btn.setToolTip("原图：100% 原尺寸显示，超出时滚动")
         self._mode_btn.setToolTip("自适应：全部帧一屏显示；缩略图按内容裁剪，不受「画布对齐」影响")
+        self._strip_btn.setToolTip("胶片：一行横排、横向滚动（鼠标滚轮可左右滚）；当前播放帧金色框，点击跳到该帧")
         self._orig_btn.setChecked(True)               # 默认原图（与旧版默认一致）
         # QButtonGroup 设为互斥：同一时间只能有一个按钮按下
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
         self._mode_group.addButton(self._orig_btn)
         self._mode_group.addButton(self._mode_btn)
-        # 只监听「自适应」按钮：点原图时它会自动弹起，同样触发 toggled(False)
-        self._mode_btn.toggled.connect(self._on_mode_toggled)
+        self._mode_group.addButton(self._strip_btn)
+        # M44.2b：三个按钮任何一个变化都通知（互斥组切换时会先发「旧按钮弹起」再发「新按钮按下」，
+        # 处理函数里只认「按下」那一次）
+        self._mode_group.buttonToggled.connect(self._on_mode_button_toggled)
         layout.addLayout(header)
 
         self._scroll = QScrollArea()
@@ -327,6 +358,9 @@ class GridView(QFrame):
         self._flow = FlowLayout(self._viewport, margin=8, h_spacing=6, v_spacing=6)
         self._scroll.setWidget(self._viewport)
         layout.addWidget(self._scroll, 1)
+        # M44.2b：胶片模式下，鼠标滚轮（上下滚）改成左右滚动，不用去拖底下那根细滚动条
+        self._scroll.viewport().installEventFilter(self)
+        self._current = -1           # M44.2b：当前帧（B 区正在显示的第几帧），-1 = 没有
 
         self._canvas_align = False                  # M34 固定画布对齐（随 show_sequence 传入）
         # M44.1：记住上一次 show_sequence 的参数。切换「原图/自适应」时，
@@ -345,7 +379,69 @@ class GridView(QFrame):
         return QSize(500, 400)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(160, 160)
+        # M44.2b：胶片条放在 B 区下方，允许拖得比较矮（110 ≈ 标题行 + 一排小缩略图）
+        return QSize(160, 110)
+
+    # ---------------- M44.2b：显示模式 ----------------
+    def mode(self) -> str:
+        """当前显示模式："orig"（原图）/ "fit"（自适应）/ "strip"（胶片）。"""
+        if self._strip_btn.isChecked():
+            return "strip"
+        return "fit" if self._mode_btn.isChecked() else "orig"
+
+    def set_mode(self, mode: str) -> None:
+        """由程序设置模式（启动时恢复上次的选择）。**不发** mode_changed 信号，也不重新解码。"""
+        btn = {"orig": self._orig_btn, "fit": self._mode_btn, "strip": self._strip_btn}.get(mode)
+        if btn is None:
+            return
+        self._mode_group.blockSignals(True)
+        btn.setChecked(True)
+        self._mode_group.blockSignals(False)
+        self._apply_mode_ui()
+        if self._loaded:
+            self._build_cells()
+
+    def _apply_mode_ui(self) -> None:
+        """不同模式下滚动条的规则不一样。
+
+        胶片：只横向滚动，竖向滚动条永远不出现（hover_scroll 鼠标进入时会恢复记下的策略，所以要一起改）
+        其他：竖向按需出现；取消胶片模式给内容区设的最小宽度
+        """
+        strip = self.mode() == "strip"
+        v = Qt.ScrollBarAlwaysOff if strip else Qt.ScrollBarAsNeeded
+        self._scroll._hover_v_policy = v
+        self._scroll.setVerticalScrollBarPolicy(v)
+        if not strip:
+            self._viewport.setMinimumWidth(0)
+
+    # ---------------- M44.2b：当前帧高亮 ----------------
+    def set_current(self, idx: int, follow: bool = False) -> None:
+        """B 区换到第 idx 帧时调用：这一帧画金色框。
+
+        follow=True 时把这一帧滚动到看得见的位置（暂停 / 逐帧时用；
+        播放时不跟着滚，免得用户手动往后翻的时候被拽回来）。
+        """
+        if idx == self._current and not follow:
+            return
+        self._current = idx
+        target = None
+        for c in self._cells:
+            on = c._idx == idx
+            c.set_current(on)
+            if on:
+                target = c
+        if follow and target is not None:
+            self._scroll.ensureWidgetVisible(target, 40, 0)
+
+    def eventFilter(self, obj, event) -> bool:
+        """胶片模式：滚轮上下滚 → 内容左右滚。"""
+        if (event.type() == QEvent.Type.Wheel and obj is self._scroll.viewport()
+                and self.mode() == "strip"):
+            bar = self._scroll.horizontalScrollBar()
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            bar.setValue(bar.value() - delta)
+            return True                  # 已处理，不再让滚动区按「上下滚」处理
+        return super().eventFilter(obj, event)
 
     def show_sequence(
         self,
@@ -377,7 +473,8 @@ class GridView(QFrame):
         # 一屏塞 8 帧后角色只剩约 20px，几乎看不清（宝箱怪实测）。
         # 并集 bbox 下同一序列的各帧仍然互相对齐，不影响看帧间位移；
         # 「原图」模式继续尊重画布对齐开关（M34）。
-        effective_align = canvas_align and not self._mode_btn.isChecked()
+        # M44.2b：胶片和自适应一样用内容裁剪（缩略图小，整张画布会让角色只剩一个点）
+        effective_align = canvas_align and self.mode() == "orig"
         self._canvas_align = effective_align        # 标题文案用：实际生效的对齐方式
         self._worker = DecodeWorker(layers, flat_mask=flat_mask, fx_offsets=fx_offsets,
                                     canvas_align=effective_align)
@@ -392,8 +489,14 @@ class GridView(QFrame):
         self._worker = None
 
     def _clear_cells(self) -> None:
+        # M44.2b 修复：先 hide() 再延迟销毁。
+        # removeWidget 只是「不再排版」，格子还会留在原地继续画；deleteLater 要等事件循环
+        # 轮到它才真正销毁。切换模式/改大小时会连着重建好几次格子，旧格子没来得及销毁，
+        # 就和新格子叠在一起（实测截图：切到「自适应」后第一格出现两张图、帧号「0001」重影）。
+        # 显示层面板（PartToggles.set_parts）早就是这么处理的，这里同样处理。
         for c in self._cells:
             self._flow.removeWidget(c)
+            c.hide()
             c.deleteLater()
         self._cells = []
 
@@ -443,11 +546,15 @@ class GridView(QFrame):
         return align
 
     def _build_cells(self) -> None:
-        """根据当前模式（原图/自适应）构建所有 cell。"""
+        """根据当前模式（原图/自适应/胶片）构建所有 cell。"""
         self._clear_cells()
+        if self.mode() != "strip":
+            self._viewport.setMinimumWidth(0)
         if not self._loaded:
             return
-        if self._mode_btn.isChecked():
+        if self.mode() == "strip":
+            self._apply_strip_layout()
+        elif self._mode_btn.isChecked():
             # 自适应模式：按视口宽度算 4 列的格子尺寸，图片缩放适应
             self._apply_fit_layout()
         else:
@@ -465,6 +572,45 @@ class GridView(QFrame):
                 cell.copied.connect(self.frame_copied.emit)
                 self._flow.addWidget(cell)
                 self._cells.append(cell)
+        self._restore_current()
+
+    def _restore_current(self) -> None:
+        """格子重建后（换资源、切模式、改大小），把当前帧的金框画回去。"""
+        for c in self._cells:
+            c.set_current(c._idx == self._current)
+
+    def _apply_strip_layout(self) -> None:
+        """M44.2b 胶片模式：所有帧排成一行，高度填满面板，宽度按原图比例，横向滚动。"""
+        margin, PAD, LABEL_H = 8, _FrameCell._PAD, _FrameCell._LABEL_H
+        # 格子高度 = 滚动区高度 - 边框 - 上下边距 - 预留给横向滚动条的 8px
+        #（按滚动区本身的高度算，不按 viewport：滚动条出现/消失会改变 viewport 高度，
+        #  用 viewport 算会导致「滚动条出现 → 格子变矮 → 滚动条消失 → 格子变高」来回跳）
+        cell_h = self._scroll.height() - 2 - 2 * margin - 8
+        if cell_h < 40:
+            cell_h = STRIP_FALLBACK_H       # 面板还没显示出来：先按默认高度建，显示后 resize 会重建
+        img_h = max(16, cell_h - 2 * PAD - LABEL_H)
+        ratio = (self._max_w / self._max_h) if self._max_h > 0 else 1.0
+        img_w = max(16, int(img_h * ratio))
+        cell_w = max(img_w + 2 * PAD, 44)   # 最窄 44px：帧号标签（如 0017）要放得下
+        cell_size = QSize(cell_w, cell_h)
+        for pix, label, idx, img in self._loaded:
+            cell = _FrameCell(idx)
+            cell.set_image(img)
+            cell.set_pixmap(pix)            # 存原图（右键复制用的是原图，不是缩略图）
+            cell.set_label(label)
+            cell.set_cell_size(cell_size)
+            cell.rescale_pixmap(img_w, img_h)
+            cell.clicked.connect(lambda i=idx: self.frame_clicked.emit(i))
+            cell.copied.connect(self.frame_copied.emit)
+            self._flow.addWidget(cell)
+            self._cells.append(cell)
+        # 让内容区至少有「一整排」那么宽：流式布局就不会换行，滚动区出现横向滚动条。
+        # 格子间距 = 布局自己的间距 + 系统样式额外加的间距（和 FlowLayout._do_layout 的算法一致），再留点余量
+        sp = self._flow._h_spacing + self._viewport.style().layoutSpacing(
+            QSizePolicy.ControlType.PushButton, QSizePolicy.ControlType.PushButton,
+            Qt.Orientation.Horizontal)
+        n = len(self._loaded)
+        self._viewport.setMinimumWidth(2 * margin + n * cell_w + max(0, n - 1) * sp + 8)
 
     def _apply_fit_layout(self) -> None:
         """自适应模式：根据帧数和 A 区宽高动态算行列，所有帧一屏全显，格子最大化。"""
@@ -519,25 +665,35 @@ class GridView(QFrame):
             cell.copied.connect(self.frame_copied.emit)
             self._flow.addWidget(cell)
             self._cells.append(cell)
+        self._restore_current()
 
-    def _on_mode_toggled(self, checked: bool) -> None:
-        """切换原图/自适应（checked=True 表示切到自适应）。"""
-        # M44.1：按钮文字固定（两段式），不再在这里改文字。
-        # 画布对齐开着时，两种模式实际用的对齐方式不同（原图=画布对齐，自适应=内容裁剪），
-        # 只重排格子不够，必须用新的对齐方式重新解码一遍。
-        if self._requested_align and self._last_args is not None:
-            layers, flat_mask, fx_offsets = self._last_args
-            self.show_sequence(layers, flat_mask, fx_offsets, canvas_align=True)
+    def _on_mode_button_toggled(self, btn, checked: bool) -> None:
+        """切换原图 / 自适应 / 胶片。
+
+        互斥按钮组切换时会发两次：先「旧按钮弹起」(checked=False)，再「新按钮按下」(True)，只处理后一次。
+        """
+        if not checked:
             return
-        # 画布对齐关着：两种模式对齐方式相同，沿用旧逻辑只重排格子（不重新解码，更快）
+        self._apply_mode_ui()
+        mode = self.mode()
+        self.mode_changed.emit(mode)        # 主窗口据此调整胶片条/网格占多高
+        # 画布对齐开着时：原图用画布对齐，自适应/胶片用内容裁剪。
+        # 对齐方式变了（原图 ↔ 自适应/胶片）只重排格子不够，必须重新解码一遍；
+        # 自适应 ↔ 胶片对齐方式相同，只重排格子（更快）
+        if self._requested_align and self._last_args is not None:
+            want_align = mode == "orig"
+            if want_align != self._canvas_align:
+                layers, flat_mask, fx_offsets = self._last_args
+                self.show_sequence(layers, flat_mask, fx_offsets, canvas_align=True)
+                return
         if self._loaded:
             self._build_cells()
             self._title.setText(f"A · {len(self._loaded)} 帧 · {self._mode_text()}")
 
     def resizeEvent(self, event) -> None:
-        """视口宽度变化时，自适应模式重算布局。"""
+        """面板大小变化时，自适应 / 胶片模式重算布局（胶片模式跟着高度变，自适应跟着宽高变）。"""
         super().resizeEvent(event)
-        if self._mode_btn.isChecked() and self._loaded:
-            # 用 _build_cells 而非 _apply_fit_layout：前者会先 _clear_cells，
+        if self.mode() in ("fit", "strip") and self._loaded:
+            # 用 _build_cells 而非直接排版：前者会先 _clear_cells，
             # 避免 resize 反复触发导致 cell 无限累积。
             self._build_cells()

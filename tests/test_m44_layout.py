@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
-"""M44 阶段 2a：右栏检查器（方向/动作按钮 + 显示层/穿戴 从 B 区搬到最右一列）。
+"""M44 阶段 2a + 2b：右栏检查器 + A 区胶片条。
 
 验证：
-1. 中间区域变成 A | B | 右栏 三段，第三段是检查器
+1. 中间区域变成「中间 | 右栏」两列；中间是上下两块：上 = B 区舞台，下 = A 区（默认胶片条）
 2. 按钮矩阵、显示层面板都在右栏里；B 区左边的按钮列、底栏「☰ 显示层」按钮已隐藏
 3. 右栏里方向列和动作列左右并排、顶部对齐
 4. 选中组：显示层面板可见、占位提示隐藏、面板高度 = 内容高度（最下面的按钮不被截）
 5. 选中单个部件：显示层面板隐藏、占位提示出现
 6. 点右栏「显示层 / 穿戴」标题折叠 ↔ 原「显示层」开关同步，设置照旧记在 display/layer_panel
 7. 「方向 × 动作」区块折叠状态记在 inspector/matrix_open，下次打开恢复
-8. 旧版本只存了 A/B 两段宽度（layout/panes）→ 新版本补成三段，不报错
+8. 旧版本存的 layout/panes（A|B|右栏）→ 新版本不用它，回到默认宽度，不报错
 9. 在右栏按方向键：右栏不处理（交给主窗口切方向/动作），不会去滚动右栏
+10. 胶片条（2b）：默认胶片模式、所有帧排一行；B 区换帧 → 金框跟着走；点胶片 → B 区跳帧并暂停；
+    切到自适应 → A 区自动变高，切回胶片 → 恢复一条的高度
 
 运行：python tests/test_m44_layout.py
 （设置隔离到临时 ini，不碰注册表里的真实配置）
@@ -76,16 +78,20 @@ def main():
             av = win.anim_view
 
             # ---------------- 1/2. 三段 + 搬家 ----------------
-            print("== 1/2. 三段布局，按钮和显示层在右栏 ==")
-            assert win._panes.count() == 3, f"中间应为 A | B | 右栏 三段: {win._panes.count()}"
-            assert isinstance(win._panes.widget(2), Inspector) and win._panes.widget(2) is win.inspector
+            print("== 1/2. 布局：中间（舞台 / 胶片条） | 右栏，按钮和显示层在右栏 ==")
+            assert win._panes.count() == 2, f"应为 中间 | 右栏 两列: {win._panes.count()}"
+            assert isinstance(win._panes.widget(1), Inspector) and win._panes.widget(1) is win.inspector
+            c = win._center
+            assert win._panes.widget(0) is c and c.orientation() == Qt.Vertical
+            assert c.widget(0) is av and c.widget(1) is win.grid_view, "上 = B 区舞台，下 = A 区"
+            assert win.grid_view.mode() == "strip", "第一次打开 A 区默认是胶片模式"
             assert win.inspector.isAncestorOf(win.matrix), "按钮矩阵应在右栏里"
             assert win.inspector.isAncestorOf(av._toggles), "显示层面板应在右栏里"
             assert not av.isAncestorOf(av._toggles), "显示层面板不应再浮在 B 区画布上"
             assert av._matrix_container.isHidden(), "B 区左边的按钮列应隐藏"
             assert av._layer_btn.isHidden(), "底栏「☰ 显示层」按钮应隐藏（右栏区块标题代替）"
             assert av._hud.parent() is av._stack_host, "HUD 本阶段仍留在 B 区画布右下角"
-            print(f"  ✓ 三段宽度 {win._panes.sizes()}")
+            print(f"  ✓ 两列宽度 {win._panes.sizes()}，中间上下 {c.sizes()}")
             # B 区变窄后：底栏每个控件都要放得下自己的文字（不被截断）；棋盘格、HUD 已挪到标题行。
             # 播放/上一帧/下一帧是固定 44px 的图标按钮（M44.1 起），不能用 sizeHint 比：
             # sizeHint 包含全局样式里的左右内边距（各 12px），比文字本身宽得多。改为直接量文字宽度。
@@ -166,6 +172,43 @@ def main():
                 win.inspector.keyPressEvent(ev)
                 assert not ev.isAccepted(), f"右栏应放行方向键 {key}"
             print("  ✓ ←→↑↓ 都交给主窗口")
+
+            # ---------------- 10. 胶片条 ----------------
+            print("== 10. 胶片条（2b）==")
+            gv = win.grid_view
+            settle(app, win)
+            cells = gv._cells
+            assert len(cells) == 8, f"8 帧应有 8 个格子: {len(cells)}"
+            assert len({cell.y() for cell in cells}) == 1, \
+                f"胶片模式所有帧应在同一行: y={sorted({cell.y() for cell in cells})}"
+            assert gv._scroll.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff, "胶片模式只横向滚动"
+            av.goto_frame(3)                                   # B 区跳到第 4 帧（从 0 数）
+            app.processEvents()
+            on = [cell._idx for cell in cells if cell._current]
+            assert on == [3], f"金框应只在第 3 帧: {on}"
+            cells[5].clicked.emit(5)                           # 点胶片条第 6 格
+            app.processEvents()
+            assert av.current_index() == 5 and not av.is_playing(), "点胶片 → B 区跳到该帧并暂停"
+            assert [cell._idx for cell in gv._cells if cell._current] == [5]
+            print(f"  ✓ 8 格一行；金框跟着 B 区；点击跳帧并暂停")
+
+            total = sum(c.sizes())
+            strip_h = c.sizes()[1]
+            gv._mode_btn.click()                               # 切到「自适应」
+            app.processEvents()
+            assert gv.mode() == "fit" and c.sizes()[1] >= total * 0.5, \
+                f"切到自适应 A 区应变高: {c.sizes()}"
+            # 换模式会连着重建几次格子：旧格子必须立刻藏起来，不能和新格子叠在一起
+            #（findChildren 能找到还没销毁的旧格子；isVisible 为真的只能是当前这一批）
+            from src.ui.grid_view import _FrameCell
+            shown = [cell for cell in gv._viewport.findChildren(_FrameCell) if cell.isVisible()]
+            assert len(shown) == 8 and set(shown) == set(gv._cells), \
+                f"屏幕上应只看到当前这 8 个格子，实际 {len(shown)} 个（旧格子没藏起来会重影）"
+            gv._strip_btn.click()                              # 切回「胶片」
+            app.processEvents()
+            assert abs(c.sizes()[1] - strip_h) <= 6, f"切回胶片应恢复一条的高度: {c.sizes()} vs {strip_h}"
+            assert [cell._idx for cell in gv._cells if cell._current] == [5], "重建格子后金框还在"
+            print(f"  ✓ 自适应 ↔ 胶片 自动调整高度（胶片条 {strip_h}px）")
         finally:
             win.close()
 
@@ -178,21 +221,24 @@ def main():
             win2.close()
 
         # ---------------- 8. 旧版本两段宽度 ----------------
-        print("== 8. 旧版本 layout/panes 只有两段 ==")
+        print("== 8. 旧版本的 layout/panes（A|B|右栏 三列）==")
         s = QSettings(str(ini), QSettings.IniFormat)
-        s.setValue("layout/panes", [500, 420])
+        s.remove("layout/panes2")                    # 模拟从旧版本升级：只有旧的设置项
+        s.remove("layout/center")
+        s.setValue("layout/panes", [500, 420, 280])
         s.setValue("inspector/matrix_open", True)
         s.sync()
         win3 = new_window(appmod, app)
         try:
             sizes = win3._panes.sizes()
-            assert len(sizes) == 3 and all(x > 0 for x in sizes), f"应补成三段: {sizes}"
-            assert sizes[2] >= 240, f"右栏不应窄于最小宽度: {sizes}"
+            assert len(sizes) == 2 and all(x > 0 for x in sizes), f"应为两列: {sizes}"
+            assert sizes[1] >= 240, f"右栏不应窄于最小宽度: {sizes}"
+            assert all(x > 0 for x in win3._center.sizes()), win3._center.sizes()
             print(f"  ✓ {sizes}")
         finally:
             win3.close()
 
-        print("\nALL M44 LAYOUT (2a) PASS")
+        print("\nALL M44 LAYOUT (2a+2b) PASS")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(ini_dir, ignore_errors=True)

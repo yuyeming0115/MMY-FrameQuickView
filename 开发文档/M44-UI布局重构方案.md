@@ -340,7 +340,17 @@ for f in tests/test_m8_layout.py tests/test_m32_hud_gui.py tests/test_m34_canvas
 >   退出兜底：`MainWindow` 构造时用 `atexit` + `weakref` 注册「退出前停掉所有后台线程」（新增 `_shutdown_workers()`，closeEvent 也改用它）。
 >   起因：14 个测试创建主窗口后不 close()，Python 退出时解码线程偶尔还在跑 → `QThread: Destroyed while thread is still running` 崩溃
 >  （test_m10_left_resize 断言全过但退出码非 0）。在程序里统一兜底，不用逐个改测试。
-> - **2b 胶片条**：A 区网格改为舞台下方胶片条（待做）
+> - **2b 胶片条**（2026-11-27 实现，待验证）：中间区域改为「中间 | 右栏」两列，中间是上下可拖动的两块：上 = B 区舞台，下 = A 区。
+>   A 区新增第三个模式「胶片」（`GridView.mode()` = orig / fit / strip）：一行横排、横向滚动（滚轮上下滚 = 左右滚），格子高度跟面板高度，
+>   按内容裁剪（同自适应）；缩略图高度用滚动区自身高度算（不用 viewport，避免滚动条出现/消失导致来回跳），面板未显示时按 130px 兜底。
+>   当前帧金框：`AnimView.frame_changed(int)`（`_set_index` 和新序列开始时发出）→ `GridView.set_current(idx, follow)`，
+>   暂停/逐帧时自动滚到可见，播放时不拽；格子重建后金框保留。点击胶片格 = B 区跳帧并暂停（沿用 frame_clicked）。
+>   切到原图/自适应 → A 区自动拉高到 55%（先记下胶片条高度），切回胶片 → 恢复。
+>   设置：`grid/mode`（orig/strip；`grid/fit_mode` 为真时仍优先自适应，兼容旧版）；第一次使用默认胶片。
+>   宽度/高度改记 `layout/panes2`（[中间, 右栏]）和 `layout/center`（[舞台, A 区]）；旧 `layout/panes`（A|B|右栏）不再使用，回到默认。
+>   独立使用的 GridView 默认仍是原图（test_m44_quick_fixes 不受影响）。测试：`test_m44_layout` 第 1、8 项改为新布局，新增第 10 项（胶片条）。
+>   截图复核后修复：切到「自适应」后第一格出现两张图、帧号重影——`_clear_cells` 只 removeWidget + deleteLater，
+>   旧格子在销毁前仍留在原地绘制，连续重建时与新格子叠在一起。改为先 hide() 再 deleteLater（同 PartToggles.set_parts）；测试第 10 项补「屏幕上只有当前 8 个格子」检查。
 > - **2c 顶栏瘦身 + 舞台标题行 + 缩放**（待做）
 
 - 三栏结构、舞台标题行、胶片条、显示层挪进右栏、顶栏瘦身、空状态拖拽区。
@@ -397,3 +407,4 @@ for f in tests/test_m8_layout.py tests/test_m32_hud_gui.py tests/test_m34_canvas
 | 2026-11-26 | M44.1 合并入 main（快进合并，commit `8848625`） |
 | 2026-11-26 | M44.2：非模块化角色（怪物/NPC/伙伴纯 ID 整包、翅膀、坐骑、特效）不再显示「穿戴时装/头发/武器」下拉，也不叠残留的穿戴记忆；详见 `M38-穿戴时装头发武器.md` 变更记录 |
 | 2026-11-27 | 阶段 2a 右栏检查器实现（见阶段 2 说明） |
+| 2026-11-27 | 2a 提交到分支 `feature-m44-stage2-layout`（`dffedde`，未合并 main）；阶段 2b 胶片条实现（见阶段 2 说明） |

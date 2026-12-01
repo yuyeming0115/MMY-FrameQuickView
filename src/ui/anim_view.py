@@ -564,6 +564,7 @@ class AnimView(QFrame):
     hud_toggled = Signal(bool)  # M32：HUD 信息面板开关变化（上层持久化用）
     layer_panel_toggled = Signal(bool)  # M36.2：显示层面板开关变化（上层持久化用）
     export_requested = Signal()  # M45：点了「⤓ 导出」按钮（具体导出由主窗口负责）
+    frame_changed = Signal(int)  # M44.2b：画布换到了第几帧（胶片条据此画金色框）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1185,6 +1186,7 @@ class AnimView(QFrame):
             return
         self._index = 0
         self._canvas.set_frame(self._frames[0])
+        self.frame_changed.emit(0)                   # M44.2b：新序列从第 0 帧开始播
         self._play_btn.setChecked(True)
         self._play_btn.setText("⏸")
         self._timer.start()
@@ -1232,6 +1234,7 @@ class AnimView(QFrame):
     def _set_index(self, idx: int) -> None:
         self._index = max(0, min(idx, len(self._frames) - 1))
         self._canvas.set_frame(self._frames[self._index])
+        self.frame_changed.emit(self._index)         # M44.2b：通知胶片条（播放、逐帧、跳帧都走这里）
 
     def _on_fps_changed(self, value: int) -> None:
         self._fps = max(FPS_MIN, min(FPS_MAX, value))
