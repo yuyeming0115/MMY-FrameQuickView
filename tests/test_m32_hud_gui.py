@@ -1,6 +1,9 @@
-"""M32 GUI 冒烟：HUD 面板显示/隐藏 + 内容 + 动作按钮角标 + 开关持久化。"""
+"""M32 GUI 冒烟（M44.3 改）：帧数账目（原悬浮 HUD，现为右栏「帧数账目」区块）+ 动作按钮角标 + 展开/折叠记忆。
+
+细节检查（点格子跳转、空帧、问题清单等）在 test_m44_stats_card.py；这里保留 M32 当年的主线：
+套装组显示合计和「部件帧数不一致」标记、按钮角标颜色、折叠状态持久化。
+"""
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -32,7 +35,7 @@ def make_part(base: Path, name: str, dirs=("E",), acts=("idle",), n=8):
 
 tmp = Path(tempfile.mkdtemp())
 try:
-    # 套装：body 8帧 + weapon 7帧（不一致） → HUD 应显示 ⚠
+    # 套装：body 8帧 + weapon 7帧（不一致） → 帧数账目应显示 ⚠
     outfit = tmp / "501521005_女侠客_部件"
     make_part(outfit, "501031005_weapon", n=7)
     make_part(outfit, "501521005_body", n=8)
@@ -46,32 +49,16 @@ try:
     w._on_group_selected(str(outfit))
     app.processEvents()
 
-    hud = w.anim_view._hud
-    assert hud.isVisible(), "HUD 默认应可见"
-    html = hud._label.text()
-    # 标题随匹配表可能为中文名，这里只断言结构性内容
-    assert "套装 · 2件" in html, html[:200]
-    assert "合计" in html and "8 帧" in html
-    assert "weapon 7帧" in html or "⚠" in html, "应含帧数不一致标记"
-    # M32.1 紧凑模式：默认不渲染完整账目表（完整合计带「N方向 × M动作」）
-    assert "方向 ×" not in html, "默认应为紧凑模式"
-    hud._set_expanded(True)
-    exp = hud._label.text()
-    assert "方向 ×" in exp, "悬停应展开完整账目"
-    # M32.2：展开视图按方向归组 + 不显示帧号范围
-    assert "0001" not in exp and "–" not in exp, "不应显示帧号范围"
-    # M32.3：「方向-总帧数」内联（如 E-14帧）+ wordWrap 开启防右侧裁切
-    assert re.search(r">[A-Za-z\u4e00-\u9fff]+</span><span[^>]*>-\d+帧</span>", exp), \
-        "方向行应内联总帧数"
-    assert hud._label.wordWrap(), "QLabel 应开 wordWrap 防裁切"
-    # M32.4：chip nowrap——折行不把「动作 数字」拦腰断开
-    assert "white-space:nowrap" in exp, "chip 应 nowrap 防数字孤行"
-    # M32.5：展开宽度自适应（≥360，按最长方向行撑开）
-    assert hud.width() >= 360, f"展开宽度应自适应 ≥360，实际 {hud.width()}"
-    hud._set_expanded(False)
-    assert "方向 ×" not in hud._label.text(), "移开应收起"
-    assert hud.width() == 360, "收起后应回到默认宽 360"
-    print("[1] OK HUD 显示: 紧凑默认/悬停展开/收起 + 合计 + 不一致标记")
+    card = w.stats_card
+    assert card.isVisible(), "帧数账目默认应可见"
+    assert not hasattr(w.anim_view, "_hud"), "悬浮 HUD 已下线"
+    assert "套装 · 2件" in card._sub_lbl.text(), card._sub_lbl.text()
+    total = card._total_lbl.text()
+    assert "合计" in total and "8 帧" in total, total
+    assert card.grid.cell_text("E", "idle") == "8⚠", "weapon 7帧 与主件 8帧 不一致，格子应带 ⚠"
+    assert any("weapon 7帧" in s for s in card.issue_lines()), card.issue_lines()
+    assert "weapon 7帧" in card.grid._tip(card.grid._cells[("E", "idle")]), "悬停应说明哪个部件不一致"
+    print("[1] OK 帧数账目: 合计 + 不一致标记（格子 ⚠ + 问题清单 + 悬停详情）")
 
     # 动作按钮角标：当前方向下 idle 行动按钮应有角标
     btn = w.matrix.act_stack._buttons.get("idle")
@@ -91,28 +78,28 @@ try:
     body_dir = outfit / "501521005_body"
     w._on_folder_dropped(body_dir)
     app.processEvents()
-    assert hud.isVisible()
-    html2 = hud._label.text()
-    assert "16 帧" in html2 or "8 帧" in html2, html2[:300]
+    assert card.isVisible()
+    total2 = card._total_lbl.text()
+    assert "16 帧" in total2 or "8 帧" in total2, total2
     # M32.2/3 分色：无异常时方向角标=蓝、动作角标=紫
     dbtn2 = w.matrix.dir_stack._buttons.get("E")
     assert "#4C8FD6" in dbtn2._badge.styleSheet(), "无异常方向角标应为蓝色"
     abtn2 = w.matrix.act_stack._buttons.get("idle")
     assert "#9C6ADE" in abtn2._badge.styleSheet(), "动作角标应为紫色"
-    print("[3] OK 单部件 HUD: body 8帧/组合 合计 16 帧(2动作时)")
+    print("[3] OK 单部件帧数账目: body 8帧/组合 合计 16 帧(2动作时)")
 
-    # 关闭开关 → 隐藏；信号发出且 QSettings 已写
-    fired = []
-    w.anim_view.hud_toggled.connect(lambda v: fired.append(v))
-    w.anim_view._hud_btn.setChecked(False)
+    # 折叠「帧数账目」区块 → 内容隐藏，QSettings 已写（沿用老设置名 hud/visible）
+    sec = w._stats_section
+    assert sec.is_expanded()
+    sec.header.click()
     app.processEvents()
-    assert not hud.isVisible() and fired == [False]
+    assert not card.isVisible() and not sec.is_expanded()
     assert w._settings.value("hud/visible", True, type=bool) is False
-    # 恢复开启
-    w.anim_view._hud_btn.setChecked(True)
+    # 再点开 → 恢复
+    sec.header.click()
     app.processEvents()
-    assert hud.isVisible() and fired == [False, True]
-    print("[4] OK 开关联动: 隐藏/显示 + 信号 + QSettings")
+    assert card.isVisible() and w._settings.value("hud/visible", True, type=bool) is True
+    print("[4] OK 折叠联动: 隐藏/显示 + QSettings")
 
     print("\nALL PASS")
 finally:

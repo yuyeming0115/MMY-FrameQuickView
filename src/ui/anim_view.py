@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
 )
 
 from .hover_scroll import enable_hover_scroll
-from .hud_panel import HUDPanel
 from .worker import DecodeWorker
 
 
@@ -93,7 +92,7 @@ class _AnimCanvas(QLabel):
         self._blank_hint = False
         # M44.2c：缩放档位。"fit" = 画面比画布大时缩小到刚好放下（不会放大，放大会糊）；
         # "1" / "2" / "4" = 固定倍数（放大用最近邻，像素边缘清晰）
-        self._zoom = "fit"
+        self._zoom = "1"                   # 默认原大小（用户要求：画布初始 1×）；「适应」是可选档位
         # M44.2c：「焦点」= 画面里有内容的那块区域的中心（像素坐标，相对帧图左上角）。
         # 画面比舞台大（放大后，或画布对齐时的整张大画布）放不下时，以它为中心显示，
         # 不然角色偏离画布中心时，头/脚会跑到舞台外面，又没法拖动画面（见 _origin）
@@ -750,7 +749,6 @@ class AnimView(QFrame):
     frame_clicked = Signal(int)  # B 区点击当前帧时发出（与 A 区保持一致）
     direction_overlay_clicked = Signal(str)  # 画布内点击/拖拽某方向热区时发出（等同按钮矩阵的方向点击）
     fx_offset_changed = Signal(str, int, int)  # (part_key, dx, dy) 特效偏移微调
-    hud_toggled = Signal(bool)  # M32：HUD 信息面板开关变化（上层持久化用）
     layer_panel_toggled = Signal(bool)  # M36.2：显示层面板开关变化（上层持久化用）
     export_requested = Signal()  # M45：点了「⤓ 导出」按钮（具体导出由主窗口负责）
     frame_changed = Signal(int)  # M44.2b：画布换到了第几帧（胶片条据此画金色框）
@@ -803,7 +801,7 @@ class AnimView(QFrame):
             self._zoom_group.addButton(btn)
             zoom_lay.addWidget(btn)
             self._zoom_btns[key] = btn
-        self._zoom_btns["fit"].setChecked(True)
+        self._zoom_btns["1"].setChecked(True)       # 默认 1×，和画布 _zoom 的初始值一致
         self._zoom_btns["fit"].setToolTip("适应：画面比舞台大时缩小到刚好放下（小图不放大）")
         self._zoom_btns["1"].setToolTip("原大小")
         self._zoom_btns["2"].setToolTip("放大 2 倍（最近邻，像素边缘清晰）")
@@ -825,7 +823,7 @@ class AnimView(QFrame):
         self._export_btn.clicked.connect(self.export_requested)
         header.addWidget(self._export_btn)
         outer.addLayout(header)
-        self._header = header         # M44.2a：底栏放不下的「棋盘格」「HUD」稍后插到这一行（见下方）
+        self._header = header         # M44.2a：底栏放不下的「棋盘格」稍后插到这一行（见下方）
 
         # M35：按钮矩阵独立列（不再悬浮遮挡画布）——左 = 矩阵列 | 右 = 画布区
         body = QHBoxLayout()
@@ -880,12 +878,7 @@ class AnimView(QFrame):
         self._docked = False
         self._dock_placeholder: QLabel | None = None
 
-        # M32：HUD 信息面板（帧数账目），悬浮于右下角；
-        # M32.1 紧凑/悬停展开高度变化 → 重新锚定右下角
-        self._hud = HUDPanel(canvas_host)
-        self._hud.size_changed.connect(self._reposition_hud)
-        self._hud.hide()
-
+        # M44.3：悬浮 HUD 已下线——帧数账目改放右栏「帧数账目」区块（见 ui/ad_matrix.py），不再遮挡画布
         body.addWidget(canvas_host, 1)
         outer.addLayout(body, 1)
 
@@ -942,23 +935,8 @@ class AnimView(QFrame):
         self._checker_chk.toggled.connect(self._canvas.set_checker)
         # M44.2a：按钮矩阵移到右栏后 B 区变窄（默认约 410px），底栏放不下全部控件，
         # 按钮文字被截断（实测截图「暂停」「棋盘格」「HUD」都只剩半截）。
-        # 「棋盘格」「HUD」是只影响画布显示的开关，挪到 B 区标题行（M44 规划里舞台标题行就放这类开关）
+        # 「棋盘格」是只影响画布显示的开关，挪到 B 区标题行（M44 规划里舞台标题行就放这类开关）
         self._header.insertWidget(1, self._checker_chk)
-
-        # M32：HUD 信息面板开关（默认开，QSettings 持久化由上层接管）
-        self._hud_btn = QPushButton("📊 HUD")
-        self._hud_btn.setCheckable(True)
-        self._hud_btn.setChecked(True)
-        self._hud_btn.setToolTip(
-            "HUD 帧数账目面板开关：\n"
-            "显示当前资源（含套装）各「方向-动作」帧数 + 帧号范围 + 合计\n"
-            "位于画布右下角，部件帧数不一致处标 ⚠"
-        )
-        self._hud_btn.setStyleSheet(
-            "QPushButton:checked { color: #D4AF37; border-color: #D4AF37; }"
-        )
-        self._hud_btn.toggled.connect(self._on_hud_toggled)
-        self._header.insertWidget(2, self._hud_btn)       # 标题行：标题 | 棋盘格 | HUD | 导出
 
         # M36.2：显示层面板开关（组视图右上角的部件显隐/穿戴面板；默认开，上层持久化）
         self._layer_btn = QPushButton("☰ 显示层")
@@ -1141,40 +1119,6 @@ class AnimView(QFrame):
                 self._toggles.hide()
         self.layer_panel_toggled.emit(visible)
 
-    # ---------------- M32：HUD 信息面板 ----------------
-    def update_hud(self, stats) -> None:
-        """全量刷新 HUD 内容（stats: HudStats | None）；可见时同步位置。"""
-        self._hud.set_stats(stats)
-        if self._hud.isVisible():
-            self._reposition_hud()
-
-    def set_hud_visible(self, visible: bool) -> None:
-        """启动恢复开关状态（不重复发信号）。"""
-        if self._hud_btn.isChecked() != visible:
-            self._hud_btn.blockSignals(True)
-            self._hud_btn.setChecked(visible)
-            self._hud_btn.blockSignals(False)
-        self._hud.setVisible(visible)
-        if visible:
-            self._reposition_hud()
-
-    def _on_hud_toggled(self, visible: bool) -> None:
-        self._hud.setVisible(visible)
-        if visible:
-            self._reposition_hud()
-        self.hud_toggled.emit(visible)
-
-    def _reposition_hud(self) -> None:
-        """锚定画布右下角；高度上限 = 宿主 90%（M32.5：75% 会让展开账目出滚动条）。"""
-        host, hud = self._stack_host, self._hud
-        if not hud.isVisible() or host.width() <= 0:
-            return
-        content_h = hud.widget().sizeHint().height() + 2 * hud.frameWidth() + 4
-        max_h = int(host.height() * 0.9)
-        h = max(60, min(content_h, max_h))
-        hud.setFixedHeight(h)
-        hud.move(host.width() - hud.width() - 12, host.height() - h - 10)
-
     def set_fx_part_keys(self, keys: list[str]) -> None:
         """设置各层 part_key 列表（与 layers 同序），供键盘微调信号使用。
 
@@ -1271,11 +1215,9 @@ class AnimView(QFrame):
         tog.raise_()
 
     def eventFilter(self, obj, event) -> bool:
-        """stack_host 尺寸变化（splitter 拖动/窗口缩放）时同步 toggle/HUD 位置。"""
+        """stack_host 尺寸变化（splitter 拖动/窗口缩放）时同步 toggle 位置。"""
         if obj is self._stack_host and event.type() == QEvent.Type.Resize:
             self._reposition_toggles()
-            if self._hud.isVisible():
-                self._reposition_hud()
         return super().eventFilter(obj, event)
 
     def part_toggles_signal(self):

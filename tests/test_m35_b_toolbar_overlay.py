@@ -67,11 +67,11 @@ def main() -> int:
     ok1 = overlap.width() <= 0 or overlap.height() <= 0
     print(f'[1] matrix {m_rect} vs canvas {c_rect} overlap={overlap} -> {"OK" if ok1 else "FAIL"}')
 
-    # === 2. toggles / HUD 挂在画布 host 上（不再依赖悬浮 stack） ===
+    # === 2. toggles 挂在画布 host 上（不再依赖悬浮 stack）；M44.3 起 HUD 已下线，改在右栏「帧数账目」 ===
     ok2 = (av._toggles.parent() is av._stack_host
-           and av._hud.parent() is av._stack_host
+           and not hasattr(av, "_hud")
            and av._canvas.parent() is av._stack_host)
-    print(f'[2] toggles/hud/canvas parent is canvas_host -> {"OK" if ok2 else "FAIL"}')
+    print(f'[2] toggles/canvas parent is canvas_host, HUD gone -> {"OK" if ok2 else "FAIL"}')
 
     # === 3. overlay 双色弱化：当前=金(r>b)，悬浮=米白(更亮)，其他=淡 ===
     av.set_dir_overlay_enabled(True)

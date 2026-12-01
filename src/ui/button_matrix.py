@@ -206,12 +206,17 @@ class ButtonStack(QFrame):
         tooltips = tooltips or {}
         for btn in self._buttons.values():
             self._layout.removeWidget(btn)
+            # M44.3：先 hide 再 deleteLater——deleteLater 要等事件循环转一圈才真销毁，
+            # 这之前旧按钮还留在原地绘制，会和新按钮叠在一起出现「半截文字」的残影
+            # （和 M44.2b 胶片格子重影同一个问题；测试里只调 processEvents 不会处理延迟删除，截图里尤其明显）
+            btn.hide()
             btn.deleteLater()
         self._buttons.clear()
         # 全清（含 stretch/残留 spacer）
         while self._layout.count() > 0:
             item = self._layout.takeAt(0)
             if item.widget() is not None:
+                item.widget().hide()
                 item.widget().deleteLater()
         for name in names:
             btn = BadgeButton(name)

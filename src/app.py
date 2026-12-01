@@ -35,6 +35,7 @@ from .ui.drop_zone import DropZone
 from .ui.export_dialog import ExportDialog      # M45：导出弹窗
 from .ui.export_worker import BatchExportWorker, ExportWorker      # M45：导出后台线程
 from .ui.grid_view import GridView
+from .ui.ad_matrix import StatsCard   # M44.3：右栏「帧数账目」（取代悬浮 HUD）
 from .ui.inspector import INSPECTOR_DEFAULT_WIDTH, Inspector   # M44.2a：右栏检查器
 
 # M44.2b：A 区胶片条默认高度（标题行 + 一排约 110px 高的缩略图）
@@ -183,8 +184,8 @@ class MainWindow(QMainWindow):
             self.matrix.set_template(self._tpl)
             self.anim_view.set_available_dirs(set(self._tpl.directions))
         self.statusBar().showMessage("就绪 · 拖入文件夹开始")
-        # 恢复 HUD 信息面板开关（M32，默认开）
-        self.anim_view.set_hud_visible(
+        # 恢复「帧数账目」区块的展开/折叠（M32 起叫 HUD 开关，M44.3 起变成右栏区块；沿用 hud/visible 设置名）
+        self._stats_section.set_expanded(
             bool(self._settings.value("hud/visible", True, type=bool)))
         # 恢复显示层面板开关（M36.2，默认开）
         self.anim_view.set_layer_panel_visible(
@@ -311,7 +312,7 @@ class MainWindow(QMainWindow):
         self.matrix.overlay_toggled.connect(self.anim_view.set_dir_overlay_enabled)
         self.anim_view.direction_overlay_clicked.connect(self._on_direction_selected)
         self.anim_view.add_stage_toggle(self.canvas_btn)   # M44.2c：「画布对齐」放到舞台标题行
-        self.anim_view.set_zoom(self._settings.value("display/zoom", "fit", type=str))   # 恢复上次的缩放档位
+        self.anim_view.set_zoom(self._settings.value("display/zoom", "1", type=str))   # 恢复上次的缩放档位；第一次用默认 1×
         self.anim_view.zoom_changed.connect(self._on_zoom_changed)
         self.anim_view.set_matrix_widget(self.matrix)
         self.anim_view.part_toggles_signal().connect(self._on_part_toggled)
@@ -319,8 +320,6 @@ class MainWindow(QMainWindow):
         self.anim_view.fx_dressed_signal().connect(self._on_fx_dressed)  # M26 穿戴特效
         self.anim_view.wing_dressed_signal().connect(self._on_wing_dressed)  # M28 穿戴翅膀
         self.anim_view.look_dressed_signal().connect(self._on_look_dressed)  # M38 穿戴时装/头发/武器
-        # M32：HUD 信息面板开关持久化
-        self.anim_view.hud_toggled.connect(self._on_hud_toggled)
         # M36.2：显示层面板开关持久化
         self.anim_view.layer_panel_toggled.connect(self._on_layer_panel_toggled)
         # M45：B 区标题行「⤓ 导出」
@@ -347,6 +346,14 @@ class MainWindow(QMainWindow):
         matrix_w, toggles, placeholder = self.anim_view.dock_side_panels()
         self.matrix.set_horizontal(True)              # 右栏够宽：方向列、动作列左右并排
         self._matrix_section = self.inspector.add_section("方向 × 动作", matrix_w)
+        # M44.3：「帧数账目」= 原来悬浮在画布右下角的 HUD，改成右栏里常驻的「方向 × 动作」帧数表格。
+        # 放在「方向 × 动作」按钮和「显示层」之间：选方向动作 → 看账目 → 调叠层，从上往下是自然的顺序
+        self.stats_card = StatsCard()
+        self._stats_section = self.inspector.add_section("帧数账目", self.stats_card)
+        self.stats_card.cell_clicked.connect(self._on_stats_cell_clicked)
+        self.stats_card.direction_clicked.connect(self._on_stats_dir_clicked)
+        self.stats_card.action_clicked.connect(self._on_stats_action_clicked)
+        self._stats_section.toggled.connect(self._on_hud_toggled)       # 折叠/展开 → 记住（QSettings）
         self._layer_section = self.inspector.add_section("显示层 / 穿戴", toggles, placeholder)
         # 折叠「方向 × 动作」区块：只记住状态（下次打开沿用）
         self._matrix_section.set_expanded(
@@ -621,7 +628,7 @@ class MainWindow(QMainWindow):
             self.grid_view.show_sequence([])
             self.anim_view.show_sequence([])
             self.anim_view.hide_part_toggles()
-            self.anim_view.update_hud(None)
+            self.stats_card.set_stats(None)
             if self._tpl is not None:
                 self.matrix.set_template(self._tpl)
         self.statusBar().showMessage("📡 检测到文件变更，已自动刷新")
@@ -1025,13 +1032,13 @@ class MainWindow(QMainWindow):
         self._show_grid()
         self._show_anim()
         self._refresh_status()
-        self._update_hud()
+        self._update_stats_card()
 
-    # ---------------- M32：HUD 信息面板 ----------------
-    def _update_hud(self) -> None:
-        """HUD 帧数账目：随选择/方向/动作/显隐变化全量刷新（纯内存，零 IO）。"""
+    # ---------------- 帧数账目（M32 HUD → M44.3 右栏区块） ----------------
+    def _update_stats_card(self) -> None:
+        """帧数账目：随选择/方向/动作/显隐变化全量刷新（纯内存，零 IO）。"""
         if self._part is None and self._group is None:
-            self.anim_view.update_hud(None)
+            self.stats_card.set_stats(None)
             return
         direction, action = self.matrix.current()
         if self._part is not None:
@@ -1049,17 +1056,36 @@ class MainWindow(QMainWindow):
             cn = self._namemap.lookup(gname, self._group.res_id) \
                 if self._namemap is not None else None
             stats.title = cn or gname
-            n = len(self._render_parts(self._group))
+            # M44.3 修复：部件数要按「实际显示」的算（含 M37 形象组合带出的跨 ID 部件），
+            # 和状态栏同口径。以前只数组自己的部件：头发组 501111001 自己 1 个，形象组合又叠了 4 个，
+            # 状态栏写「5 层叠合」而 HUD 写「1部件」，自相矛盾（实测截图）
+            n_core = len(self._render_parts(self._group))
+            n = len(self._display_parts(self._group))
+            more = f"（含形象组合 +{n - n_core}）" if n > n_core else ""
             if self._group.is_outfit:
-                stats.subtitle = f"套装 · {n}件"
+                stats.subtitle = f"套装 · {n}件{more}"
             elif self._group.is_variant:
                 stats.subtitle = f"ID {self._group.res_id} · 世界BOSS"
             else:
-                stats.subtitle = f"ID {self._group.res_id} · {n}部件"
+                stats.subtitle = f"ID {self._group.res_id} · {n}部件{more}"
         stats.current = (direction, action)
-        self.anim_view.update_hud(stats)
+        self.stats_card.set_stats(stats, self._tpl)
 
+    # 点帧数账目表格：等同于点按钮矩阵（只处理按钮矩阵里确实有的方向/动作，比如「特效」这种虚拟方向直接忽略）
+    def _on_stats_cell_clicked(self, direction: str, action: str) -> None:
+        if direction in self.matrix.dir_stack._buttons and action in self.matrix.act_stack._buttons:
+            self._update_matrix(direction, action)
+            self._after_matrix_change()
+
+    def _on_stats_dir_clicked(self, direction: str) -> None:
+        if direction in self.matrix.dir_stack._buttons:
+            self._on_direction_selected(direction)
+
+    def _on_stats_action_clicked(self, action: str) -> None:
+        if action in self.matrix.act_stack._buttons:
+            self._on_action_selected(action)
     def _on_hud_toggled(self, visible: bool) -> None:
+        """「帧数账目」区块展开/折叠 → 记住（沿用老设置名 hud/visible）。"""
         self._settings.setValue("hud/visible", visible)
         self._settings.sync()
 
@@ -1162,12 +1188,15 @@ class MainWindow(QMainWindow):
         key = self._blank_key()
         if key is None:
             self.matrix.set_blank(set())
+            self.stats_card.set_blank(set())
             return
         cached = self._blank_cache.get(key)
         if cached is not None:
             self.matrix.set_blank(cached)
+            self.stats_card.set_blank(cached)
             return
         self.matrix.set_blank(set())
+        self.stats_card.set_blank(set())
         self._start_blank_worker(key)
 
     def _blank_key(self) -> str | None:
@@ -1219,6 +1248,7 @@ class MainWindow(QMainWindow):
             # 仍停留在该选中项 → **就地**刷新角标与状态栏（不重建按钮、不动 A/B 区，
             # 避免外部按钮引用/悬停态失效，也避免重复解码）
             self.matrix.apply_blank(blank)
+            self.stats_card.set_blank(blank)       # M44.3：帧数账目里的格子也标红「空」
             self._refresh_status()
 
     def _on_blank_worker_finished(self) -> None:

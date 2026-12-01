@@ -94,7 +94,8 @@ def main():
             assert not av.isAncestorOf(av._toggles), "显示层面板不应再浮在 B 区画布上"
             assert av._matrix_container.isHidden(), "B 区左边的按钮列应隐藏"
             assert av._layer_btn.isHidden(), "底栏「☰ 显示层」按钮应隐藏（右栏区块标题代替）"
-            assert av._hud.parent() is av._stack_host, "HUD 本阶段仍留在 B 区画布右下角"
+            assert not hasattr(av, "_hud"), "M44.3：悬浮 HUD 已下线（不再遮挡画布）"
+            assert win.inspector.isAncestorOf(win.stats_card), "帧数账目应在右栏里"
             print(f"  ✓ 两列宽度 {win._panes.sizes()}，中间上下 {c.sizes()}")
             # B 区变窄后：底栏每个控件都要放得下自己的文字（不被截断）；棋盘格、HUD 已挪到标题行。
             # 播放/上一帧/下一帧是固定 44px 的图标按钮（M44.1 起），不能用 sizeHint 比：
@@ -106,9 +107,9 @@ def main():
             chk = av._loop_chk                                              # 「循环」不是固定宽度，按 sizeHint 比
             assert chk.width() >= chk.sizeHint().width(), \
                 f"「循环」被挤窄: 宽 {chk.width()} < 需要 {chk.sizeHint().width()}"
-            assert av.isAncestorOf(av._checker_chk) and av.isAncestorOf(av._hud_btn)
+            assert av.isAncestorOf(av._checker_chk) and not hasattr(av, "_hud_btn")
             assert av._checker_chk.y() < av._canvas.mapTo(av, QPoint(0, 0)).y(), "棋盘格应在标题行（画布上方）"
-            print("  ✓ 底栏控件不被截断；棋盘格、HUD 在标题行")
+            print("  ✓ 底栏控件不被截断；棋盘格在标题行，HUD 按钮已移除")
 
             # ---------------- 3. 方向/动作并排 ----------------
             print("== 3. 方向列和动作列左右并排 ==")
@@ -238,7 +239,8 @@ def main():
             from PySide6.QtGui import QPixmap
             cv = av._canvas
             assert cv._focus is not None, "序列解码完成后应设好显示焦点（内容范围中心）"
-            assert cv.zoom() == "fit" and av._zoom_btns["fit"].isChecked(), "默认缩放 = 适应"
+            assert cv.zoom() == "1" and av._zoom_btns["1"].isChecked(), "默认缩放 = 1×（原大小）"
+            cv.set_zoom("fit")                                   # 下面先检查「适应」这一档
             small = QPixmap(60, 80)
             small.fill(Qt.red)
             cv.set_frame(small)
