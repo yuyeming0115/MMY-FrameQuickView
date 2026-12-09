@@ -1542,6 +1542,8 @@ class MainWindow(QMainWindow):
         old_dirs = self._dir_watcher.directories()
         if old_dirs:
             self._dir_watcher.removePaths(old_dirs)
+        # 只发中断请求，不等：这里是运行中的清理动作，不能卡界面
+        # （真正的等待在 _shutdown_workers 里，关窗/退出时才需要）
         self.grid_view._stop_worker()
         self.anim_view._stop_worker()
         for w in list(self._blank_workers):
@@ -2079,9 +2081,10 @@ class MainWindow(QMainWindow):
         if self._export_worker is not None and self._export_worker.isRunning():
             self._export_worker.requestInterruption()
             self._export_worker.wait()
-        for w in (self.grid_view._worker, self.anim_view._worker):
-            if w is not None and w.isRunning():
-                w.requestInterruption()
+        # A/B 区：连同「已请求停止但还没结束」的旧线程一起等完，
+        # 否则 Python 退出时 QThread 还在跑会崩溃
+        self.grid_view.wait_workers()
+        self.anim_view.wait_workers()
         self._stop_all_workers_and_caches()
 
     def closeEvent(self, event) -> None:

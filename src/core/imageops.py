@@ -10,10 +10,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
 BBox = tuple[int, int, int, int]  # (left, top, right, bottom)，PIL crop 语义
+
+
+def frame_size(path: Path | object) -> tuple[int, int]:
+    """只读画布尺寸，**不解码像素**（PNG 头里就有，24 帧实测约 1ms）。
+
+    画布对齐模式（M34）只需要尺寸，用它替代 frame_info 可省掉整条序列的解码。
+    """
+    if hasattr(path, "canvas_size"):
+        return path.canvas_size
+    with Image.open(path) as im:
+        return (im.width, im.height)
 
 
 def frame_info(path: Path | object) -> tuple[BBox | None, tuple[int, int]]:
@@ -26,21 +36,14 @@ def frame_info(path: Path | object) -> tuple[BBox | None, tuple[int, int]]:
         return path.canvas_bbox, path.canvas_size
     with Image.open(path) as im:
         size = (im.width, im.height)
-        rgba = np.asarray(im.convert("RGBA"))
-    return array_bbox(rgba), size
+        # PIL 的 getbbox 走 C 实现，比 np.nonzero 全量扫描快约 6 倍（875×875 实测 2.43 → 0.39 ms）
+        bbox = im.convert("RGBA").getchannel("A").getbbox()
+    return bbox, size
 
 
 def frame_bbox(path: Path) -> BBox | None:
     """单帧 alpha 有效像素包围盒；全透明返回 None。"""
     return frame_info(path)[0]
-
-
-def array_bbox(rgba: np.ndarray) -> BBox | None:
-    alpha = rgba[..., 3]
-    ys, xs = np.nonzero(alpha)
-    if len(xs) == 0:
-        return None
-    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
 
 def union_bbox(boxes: list[BBox | None]) -> BBox | None:
@@ -86,6 +89,7 @@ def composite_layers(
     anchor: tuple[int, int] | None = None,
     bbox_cache: dict[Path, BBox | None] | None = None,
     layer_union: dict[int, BBox] | None = None,
+    full_canvas: bool = False,
 ) -> Image.Image:
     """按层序合成到统一 bbox 窗口（v8：全链路固定锚点，彻底消除抖动）。
 
@@ -98,6 +102,10 @@ def composite_layers(
       若逐帧用自己的 bbox 尺寸居中，特效动画会因各帧轮廓大小不同而抖动。
     - **bbox_cache**：预计算的 {path: bbox}，避免每帧重复打开图片文件
     - **特效层**最终偏移 = 层整体居中基准 + 帧内相对位置 + fx_offsets 用户微调
+    - **full_canvas**（画布对齐 M34）：普通层直接整张贴到 (0,0)，不查也不需要 bbox。
+      该模式下 bbox=(0,0,w,h) 且 anchor=画布中心 → shift 恒为 0，于是
+      「裁到 lb 再贴到 (lb[0], lb[1])」与「整张贴到 (0,0)」逐像素等价，
+      省掉每帧一次的 alpha 包围盒扫描。图集帧（自带 get_cropped_image）仍走原路径。
     """
     w = max(1, bbox[2] - bbox[0])
     h = max(1, bbox[3] - bbox[1])
@@ -114,16 +122,21 @@ def composite_layers(
         except (FileNotFoundError, OSError, ValueError):
             return None
 
+    def _is_flat_layer(idx: int) -> bool:
+        return bool(flat_mask and idx < len(flat_mask) and flat_mask[idx])
+
     # ---- 计算固定偏移（让普通层组中心对齐画布中心）----
     if anchor is not None:
         # 用调用方提供的跨帧统一锚点 → 所有帧偏移一致，不抖动
         shift_x = cx - anchor[0]
         shift_y = cy - anchor[1]
+    elif full_canvas:
+        shift_x, shift_y = 0, 0      # 画布对齐：本来就不平移
     else:
         # 退化路径：按本帧计算（会抖动，仅兼容用）
         normal_boxes: list[BBox] = []
         for idx, p in enumerate(frame_paths):
-            if p is not None and not (flat_mask and idx < len(flat_mask) and flat_mask[idx]):
+            if p is not None and not _is_flat_layer(idx):
                 lb = _get_bbox(p)
                 if lb is not None:
                     normal_boxes.append(lb)
@@ -140,6 +153,10 @@ def composite_layers(
     for idx, p in enumerate(frame_paths):
         if p is None:
             continue
+        if not _is_flat_layer(idx) and full_canvas and not hasattr(p, "get_cropped_image"):
+            # 画布对齐的普通层：整张贴到 (0,0)，无需 bbox（见 full_canvas 说明）
+            canvas.alpha_composite(Image.open(p).convert("RGBA"), (0, 0))
+            continue
         lb = _get_bbox(p)
         if lb is None:
             continue
@@ -148,7 +165,7 @@ def composite_layers(
         else:
             im = Image.open(p).convert("RGBA").crop(lb)
 
-        if flat_mask and idx < len(flat_mask) and flat_mask[idx]:
+        if _is_flat_layer(idx):
             # 特效层：以「该层跨帧并集 bbox」为锚点整体居中，帧间保持原始相对位置。
             # ⚠ 不能用每帧自己的 bbox 尺寸居中：特效动画各帧轮廓大小不同，
             #    逐帧居中会导致整体左右/上下抖动（与图片软件播放效果不一致）。

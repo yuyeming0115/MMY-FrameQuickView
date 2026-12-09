@@ -29,12 +29,33 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterator
 
 from PIL import Image
 
-from .imageops import composite_layers, frame_info, union_bbox
+from .imageops import composite_layers, frame_info, frame_size, union_bbox
+
+# bbox 预计算的并行线程数。PIL 解码与 numpy 运算都会释放 GIL，所以是真并行：
+# 875×875 的 24 帧实测 1 线程 180ms → 4 线程 72ms。再往上收益递减（8 线程 62ms）。
+_BBOX_WORKERS = 4
+
+
+def _safe_frame_info(p) -> tuple[tuple | None, tuple[int, int]]:
+    """frame_info 的容错版：文件不存在/损坏时返回 (None, (0,0))，不中断整批预计算。"""
+    try:
+        return frame_info(p)
+    except (FileNotFoundError, OSError, ValueError):
+        return None, (0, 0)
+
+
+def _safe_frame_size(p) -> tuple[int, int]:
+    """frame_size 的容错版。"""
+    try:
+        return frame_size(p)
+    except (FileNotFoundError, OSError, ValueError):
+        return (0, 0)
 
 
 def _is_valid_frame(item) -> bool:
@@ -61,10 +82,14 @@ class SequenceRender:
         fx_offsets   特效层的手动微调偏移 {层下标: (dx, dy)}
         canvas_align 是否「固定画布对齐」（M34）：True = 按原始渲染画布摆放，角色位置不随内容漂移；
                      False = 按全部层的内容并集裁剪（画面更紧凑）
+        should_stop  可选，「要不要停下」的函数。预计算阶段（_prepare）也会检查它，
+                     这样预览切换到别的资源时旧任务能立刻收手，不必跑完整批解码。
 
     属性：
         total        这条序列一共几帧（= 最长那一层的帧数；短的层循环补齐）
-        all_blank    是否整串都是全透明的占位图（M36 空帧提示用）
+        all_blank    是否整串都是全透明的占位图（M36 空帧提示用）。
+                     ⚠ 必须在 frames() 跑完之后读：它在逐帧合成时按合成结果累计，
+                     不依赖任何预计算的 bbox。
     """
 
     def __init__(
@@ -74,13 +99,15 @@ class SequenceRender:
         flat_mask: list[bool] | None = None,
         fx_offsets: dict[int, tuple[int, int]] | None = None,
         canvas_align: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ):
         self._layers = layers
         self._labels = labels
         self._flat_mask = flat_mask
         self._fx_offsets = fx_offsets
         self._canvas_align = canvas_align
-        self.all_blank = False
+        self._should_stop = should_stop
+        self._saw_content = False     # frames() 中是否见过有内容的合成帧
         self.total = 0
         # 以下几项由 _prepare() 算好，frames() 合成时使用
         self._bbox: tuple[int, int, int, int] = (0, 0, 1, 1)
@@ -88,6 +115,15 @@ class SequenceRender:
         self._bbox_cache: dict = {}
         self._layer_union: dict[int, tuple] = {}
         self._prepare()
+
+    @property
+    def all_blank(self) -> bool:
+        """整条序列的合成结果是否全透明（M36 空帧提示用）。
+
+        等价于「所有层的所有帧都没有有效像素」——alpha_composite 不会凭空造出像素，
+        所以「每一帧合成结果都全透明」与「所有源帧都全透明」互为充要。
+        """
+        return self.total > 0 and not self._saw_content
 
     def _is_flat(self, j: int) -> bool:
         """第 j 层是不是特效层。"""
@@ -112,22 +148,34 @@ class SequenceRender:
         if missing_count:
             print(f"[DecodeWorker] 跳过 {missing_count} 个不存在的帧文件", file=sys.stderr)
 
-        # ---- 一次性预计算所有路径的 bbox + 画布尺寸（缓存）----
-        # 关键提速：原本每帧合成时都会重新打开图片算 bbox，
-        # 20帧×多层场景下会产生上百次重复文件 IO。这里每个文件只开一次。
-        bbox_cache: dict[Path, tuple | None] = {}
-        size_cache: dict[Path, tuple[int, int]] = {}
-        for p in all_paths:
-            try:
-                b, sz = frame_info(p)
-            except (FileNotFoundError, OSError, ValueError):
-                b, sz = None, (0, 0)
-            bbox_cache[p] = b
-            size_cache[p] = sz
-        # M36：全帧 alpha bbox 均为 None → 整个合成结果不可见，标记空帧
-        self.all_blank = all(b is None for b in bbox_cache.values())
-
         _is_flat = self._is_flat
+
+        # ---- 预计算 bbox（只给真正需要它的帧算）----
+        # 特效层：两种模式都要（跨帧并集 bbox 做锚点，防抖动）。
+        # 普通层：只有「内容裁剪」模式要（算全序列并集窗口 + 防抖锚点）；
+        #         「画布对齐」模式不需要——普通层整张图直接贴到 (0,0)（见 frames 的 full_canvas）。
+        need_bbox: list = []
+        if self._canvas_align:
+            for j, layer in enumerate(self._layers):
+                if _is_flat(j):
+                    need_bbox.extend(p for p in layer if p and _is_valid_frame(p))
+        else:
+            need_bbox = all_paths
+
+        bbox_cache: dict[Path, tuple | None] = {}
+        if need_bbox:
+            # 并行解码：PIL 解码与 numpy 运算都释放 GIL，是真并行
+            # （875×875 的 24 帧实测 1 线程 180ms → 4 线程 72ms）
+            # 分批提交而不是 ex.map：这样每批之间能检查 should_stop，
+            # 预览切换到别的资源时不必等整条序列预计算完。
+            with ThreadPoolExecutor(max_workers=_BBOX_WORKERS) as ex:
+                for start in range(0, len(need_bbox), _BBOX_WORKERS):
+                    if self._should_stop is not None and self._should_stop():
+                        self.total = 0          # 已中断：frames() 什么也不产出
+                        return
+                    batch = need_bbox[start:start + _BBOX_WORKERS]
+                    for p, (b, _sz) in zip(batch, ex.map(_safe_frame_info, batch)):
+                        bbox_cache[p] = b
 
         if self._canvas_align:
             # ---- M34 固定画布对齐 ----
@@ -135,6 +183,9 @@ class SequenceRender:
             # 放置（不平移）→ 跨视图（有无武器/不同部件组合）角色位置纹丝不动。
             # anchor 取画布中心 → composite_layers 的 shift=0。
             # 特效层无画布语义，保持「层 union 居中 + 用户微调」不变。
+            #
+            # 只读 PNG 头拿尺寸、不解码像素：24 帧实测 1ms，而完整解码算 bbox 要 176ms。
+            size_cache = {p: _safe_frame_size(p) for p in all_paths}
             sizes = [size_cache[p] for j, layer in enumerate(self._layers)
                      if not _is_flat(j)
                      for p in layer if size_cache.get(p, (0, 0)) != (0, 0)]
@@ -216,7 +267,11 @@ class SequenceRender:
             img = composite_layers(
                 per, self._bbox, self._flat_mask, self._fx_offsets,
                 anchor=self._anchor, bbox_cache=self._bbox_cache, layer_union=self._layer_union,
+                full_canvas=self._canvas_align,
             )
+            # M36：累计「有没有见过有内容的帧」→ all_blank（见属性说明）
+            if not self._saw_content and img.getchannel("A").getbbox() is not None:
+                self._saw_content = True
             # 默认 label：取该帧首个真实存在的文件名（去后缀），
             # 反映"同方向跨动作连续编号"的真实帧号（如 attack=0017-0024、skill=0025-0032），
             # 而不是从 0001 重启的序号。

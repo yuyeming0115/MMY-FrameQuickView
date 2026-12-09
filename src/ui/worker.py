@@ -21,6 +21,9 @@ class DecodeWorker(QThread):
 
     frame_ready = Signal(int, object, str)  # idx, PIL.Image, label
     finished = Signal(int)                  # total
+    # 线程真正结束（run() 已返回）。自定义的 finished 在 run() 末尾就发，早于线程退出，
+    # 所以需要「线程确实停了」的场合（回收旧 worker）用这个，它转发 QThread.finished。
+    thread_done = Signal()
 
     def __init__(
         self,
@@ -38,16 +41,22 @@ class DecodeWorker(QThread):
         self._canvas_align = canvas_align   # M34：固定画布对齐模式
         # M36：全部帧均无有效像素（全透明占位图）时为 True，供视图层显示空帧提示
         self.all_blank = False
+        # QThread.finished 被上面的同名自定义信号遮蔽了，实例属性上取不到；
+        # 用描述符 __get__ 从类上绑定回实例，才能连到「线程真正结束」那个信号
+        QThread.finished.__get__(self, type(self)).connect(self.thread_done)
 
     def run(self) -> None:
         # 第一步：预计算（打开所有帧文件、算对齐）——在后台线程里做，不卡界面
+        # should_stop 也传给预计算：切换资源时旧任务能立刻收手，不必跑完整批解码
         job = SequenceRender(self._layers, self._labels, self._flat_mask,
-                             self._fx_offsets, self._canvas_align)
-        self.all_blank = job.all_blank
+                             self._fx_offsets, self._canvas_align,
+                             should_stop=self.isInterruptionRequested)
         # 第二步：逐帧合成，每合成一帧就发给界面
-        # should_stop：别处调用 requestInterruption() 时可以提前结束（目前没人调用，行为不变）
+        # should_stop：别处调用 requestInterruption() 时可以提前结束
         n = 0
         for i, img, label in job.frames(should_stop=self.isInterruptionRequested):
             self.frame_ready.emit(i, img, label)
             n += 1
+        # all_blank 在逐帧合成时累计，必须等 frames() 跑完再取
+        self.all_blank = job.all_blank
         self.finished.emit(n)

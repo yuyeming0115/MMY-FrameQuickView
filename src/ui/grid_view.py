@@ -368,6 +368,9 @@ class GridView(QFrame):
         self._last_args: tuple | None = None
         self._requested_align = False               # 调用方要求的画布对齐（不论当前模式）
         self._worker: DecodeWorker | None = None
+        # 已请求停止、但还没真正结束的旧 worker。留着引用防止 Python 提前回收
+        # （QThread 还在跑就被销毁会崩溃），它们结束后在 _reap_workers 里清掉。
+        self._dying: list[DecodeWorker] = []
         self._cells: list[_FrameCell] = []
         self._pending: list[tuple[int, object, str]] = []  # (idx, PIL.Image, label) 缓存
         # 解码完成后保存，供「原图/自适应」切换重算用
@@ -482,11 +485,45 @@ class GridView(QFrame):
         self._worker.finished.connect(self._on_done)
         self._worker.start()
 
-    def _stop_worker(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.quit()
-            self._worker.wait()
+    def _stop_worker(self, wait: bool = False) -> None:
+        """让当前解码线程停下。
+
+        wait=False（默认，切换序列时用）：只发中断请求，**不阻塞界面线程**。
+            旧 worker 的残留信号靠 _on_frame/_on_done 里的 sender() 校验丢弃。
+            以前这里写 quit()+wait()，而 DecodeWorker.run 没有事件循环、quit() 无效，
+            wait() 会把界面线程锁到整条序列解码完（实测 896ms）——连续翻条目时
+            每次点击都要付一遍上一条的剩余解码时间，这就是卡顿的主因。
+        wait=True（关窗/清理时用）：等它真正结束，避免线程还在跑就被销毁。
+        """
+        w = self._worker
         self._worker = None
+        if w is not None and w.isRunning():
+            w.requestInterruption()
+            if wait:
+                w.wait()
+            else:
+                # thread_done 在线程真正结束时发 → 自动回收，不必等下一次切换才清理
+                w.thread_done.connect(self._reap_workers)
+                self._dying.append(w)
+        self._reap_workers()
+
+    def _reap_workers(self) -> None:
+        """清掉已经结束的旧 worker（deleteLater 交给事件循环）。"""
+        still = []
+        for w in self._dying:
+            if w.isRunning():
+                still.append(w)
+            else:
+                w.deleteLater()
+        self._dying = still
+
+    def wait_workers(self) -> None:
+        """等所有解码线程结束（关窗 / atexit 兜底用，避免 QThread 还在跑就被销毁）。"""
+        self._stop_worker(wait=True)
+        for w in self._dying:
+            w.requestInterruption()
+            w.wait()
+        self._dying = []
 
     def _clear_cells(self) -> None:
         # M44.2b 修复：先 hide() 再延迟销毁。
