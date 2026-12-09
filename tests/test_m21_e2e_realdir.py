@@ -30,7 +30,10 @@ assert r and len(r.groups) > 100, f"应有大量分组: {len(r.groups) if r else
 from collections import Counter
 cats = Counter(g.category for g in r.groups)
 print(f"[1] OK 共 {len(r.groups)} 组, 分类分布: {dict(cats)}")
-assert cats.get("特效") == 1 and cats.get("主角", 0) > 10 and cats.get("坐骑", 0) >= 3
+# 特效数量不写死：美术会持续新增特效资源（2026-12-09 实测已有 4 个），
+# 这里只验证「特效被识别成特效组」这件事，数量不是被测对象。
+assert cats.get("特效", 0) >= 1, f"应至少识别到 1 个特效组: {dict(cats)}"
+assert cats.get("主角", 0) > 10 and cats.get("坐骑", 0) >= 3, dict(cats)
 
 # 特效组被扫描到（不再是 ignored）
 fx = next(g for g in r.groups if g.category == "特效")
@@ -56,13 +59,14 @@ chips = list(w.part_list._chips.keys())
 assert "" in chips and len(chips) >= 9, chips
 print(f"[4] OK chips: {[w.part_list._chips[c].text() for c in chips]}")
 
-# 点击「特效」chip → 只剩 1 组可见
+# 点击「特效」chip → 只剩特效组可见（数量 = 特效组数，不写死）
 w.part_list._on_chip_clicked("特效")
 app.processEvents()
 tree = w.part_list.tree
 visible = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())
            if not tree.topLevelItem(i).isHidden()]
-assert len(visible) == 1 and "50105101" in visible[0], visible
+assert len(visible) == cats["特效"], f"应只剩 {cats['特效']} 个特效组: {visible}"
+assert all("50105" in v for v in visible), f"可见的应全是特效: {visible}"
 print(f"[5] OK 特效过滤: {visible}")
 
 # 常规资源回归：切回全部，选一个主角组

@@ -63,6 +63,18 @@ class TestM40AtlasAndCopy(unittest.TestCase):
     def setUp(self):
         clear_atlas_cache()
 
+    def tearDown(self):
+        """每个用例跑完清空剪贴板。
+
+        ⚠ 纯粹是绕开 Qt **offscreen 平台插件**的缺陷：把 QMimeData 交给 offscreen
+        剪贴板后，进程退出时会段错误（退出码 139）。真实 Windows 平台下不清理也
+        完全正常（系统剪贴板由 OS 托管，进程退出自然释放），所以**产品代码不需要
+        加清理** —— 只是让这个测试能在无头环境跑完。
+        """
+        clip = QApplication.clipboard()
+        if clip is not None:
+            clip.clear()
+
     def test_01_parse_atlas_filename(self):
         """测试图集文件名正则解析（含中文、括号、纯ID及防误报）。"""
         # 1. 常规部件
