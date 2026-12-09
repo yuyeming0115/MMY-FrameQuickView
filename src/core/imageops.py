@@ -81,6 +81,51 @@ def load_cropped(path: Path, bbox: BBox | None) -> Image.Image:
     return im
 
 
+def scale_about(im: Image.Image, pivot: tuple[int, int], s: float,
+                top_left: tuple[int, int] = (0, 0)) -> tuple[Image.Image, tuple[int, int]]:
+    """把 im 绕 pivot 缩放 s 倍，pivot 在画面上原地不动（M48 层缩放）。
+
+    pivot / top_left 都用**原画布坐标**：pivot 是轴心（该层原始画布中心），
+    top_left 是 im 左上角在原画布里的位置。返回 (缩放后的图, 新左上角在原画布里的位置)。
+
+    - 预乘 alpha（RGBa）后再缩放：直接对 RGBA 逐通道插值会让半透明软边发黑，
+      影子这类大面积半透明层尤其明显。
+    - 滤波器用 BOX（面积平均）：实测 LANCZOS / BICUBIC / BILINEAR / HAMMING 在
+      硬边上都有振铃，alpha 会溢出到边缘外 1~3px（200×200 画布缩 50% 实测宽度
+      60 → 66），在角色轮廓外留一圈淡淡的光晕；BOX 没有这个问题，尺寸与中心
+      都精确。只缩小不放大，BOX 正是为缩小设计的。
+    - s >= 1.0 时原样返回，调用方据此走原有路径。
+    """
+    if s >= 1.0:
+        return im, top_left
+    w, h = im.size
+    nw = max(1, round(w * s))
+    nh = max(1, round(h * s))
+    out = im.convert("RGBa").resize((nw, nh), Image.BOX).convert("RGBA")
+    # 轴心不动：原来在 pivot 的像素，缩放后仍在 pivot
+    nx = round(pivot[0] + (top_left[0] - pivot[0]) * s)
+    ny = round(pivot[1] + (top_left[1] - pivot[1]) * s)
+    return out, (nx, ny)
+
+
+def _paste_clipped(canvas: Image.Image, im: Image.Image, off: tuple[int, int]) -> None:
+    """把 im 贴到 canvas 的 off 处，越界部分裁掉（原地修改 canvas）。
+
+    PIL 的 alpha_composite 不接受负坐标（直接抛 ValueError）。缩放后的层会朝轴心收缩，
+    轴心可能落在输出窗口之外，这时 off 会是负数——裁掉超出部分即可，不能崩。
+    """
+    x, y = off
+    w, h = im.size
+    cw, ch = canvas.size
+    sx0, sy0 = max(0, -x), max(0, -y)
+    sx1, sy1 = min(w, cw - x), min(h, ch - y)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return                                   # 完全在窗口外
+    if (sx0, sy0, sx1, sy1) != (0, 0, w, h):
+        im = im.crop((sx0, sy0, sx1, sy1))
+    canvas.alpha_composite(im, (max(0, x), max(0, y)))
+
+
 def composite_layers(
     frame_paths: list[Path | None],
     bbox: BBox,
@@ -90,6 +135,7 @@ def composite_layers(
     bbox_cache: dict[Path, BBox | None] | None = None,
     layer_union: dict[int, BBox] | None = None,
     full_canvas: bool = False,
+    layer_scales: dict[int, float] | None = None,
 ) -> Image.Image:
     """按层序合成到统一 bbox 窗口（v8：全链路固定锚点，彻底消除抖动）。
 
@@ -106,6 +152,9 @@ def composite_layers(
       该模式下 bbox=(0,0,w,h) 且 anchor=画布中心 → shift 恒为 0，于是
       「裁到 lb 再贴到 (lb[0], lb[1])」与「整张贴到 (0,0)」逐像素等价，
       省掉每帧一次的 alpha 包围盒扫描。图集帧（自带 get_cropped_image）仍走原路径。
+    - **layer_scales**（层缩放 M48）：{层下标: 缩放系数}，只对非特效层生效。
+      轴心 = 该层自己的原始画布中心，缩放后轴心在画面上原地不动。
+      没有这个键或系数为 1.0 的层**完全走原有路径**，逐像素不变。
     """
     w = max(1, bbox[2] - bbox[0])
     h = max(1, bbox[3] - bbox[1])
@@ -152,6 +201,29 @@ def composite_layers(
     # ---- 逐层合成 ----
     for idx, p in enumerate(frame_paths):
         if p is None:
+            continue
+        # M48：层缩放。必须在 full_canvas 快速路径之前拦截——画布对齐模式下普通层
+        # 在下面直接贴 (0,0) 就 continue 了，根本到不了 bbox / 偏移逻辑。
+        s = (layer_scales or {}).get(idx, 1.0)
+        if s < 1.0 and not _is_flat_layer(idx):
+            # 轴心 = 该层自己的原始画布中心（普通散帧读 PNG 头，图集帧读 canvas_size，均零解码）
+            cw, ch = frame_size(p)
+            pivot = (cw // 2, ch // 2)
+            if not hasattr(p, "get_cropped_image") and full_canvas:
+                # 画布对齐的普通散帧：整张图就是整张画布，左上角在画布 (0,0)
+                im, new_tl = scale_about(Image.open(p).convert("RGBA"), pivot, s)
+            else:
+                # 图集帧 / 内容裁剪模式：只有有效像素那一块，左上角在 lb
+                lb = _get_bbox(p)
+                if lb is None:
+                    continue
+                if hasattr(p, "get_cropped_image"):
+                    im = p.get_cropped_image()
+                else:
+                    im = Image.open(p).convert("RGBA").crop(lb)
+                im, new_tl = scale_about(im, pivot, s, top_left=(lb[0], lb[1]))
+            _paste_clipped(canvas, im,
+                           (new_tl[0] - bbox[0] + shift_x, new_tl[1] - bbox[1] + shift_y))
             continue
         if not _is_flat_layer(idx) and full_canvas and not hasattr(p, "get_cropped_image"):
             # 画布对齐的普通层：整张贴到 (0,0)，无需 bbox（见 full_canvas 说明）

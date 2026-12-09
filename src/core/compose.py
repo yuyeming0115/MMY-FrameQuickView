@@ -72,12 +72,16 @@ class LookConfig:
     hidden_parts：显示层里被关掉的部件 key（和 toggle_key() 的结果对应）
     fx_offset_of：查某个特效的手动微调偏移的函数，(资源名) → (dx, dy)
         用函数而不是字典：偏移存在 QSettings 里，用到哪个才读哪个，和原来的行为一致
+    layer_scale_of：查某一层的缩放系数的函数，(层 key) → float（M48）
+        默认 1.0 = 不缩放。轴心 = 该层原始画布中心，缩放后轴心原地不动。
+        只对非特效层生效（特效层按层并集居中，没有画布语义）。
     """
     dressed_look: dict = field(default_factory=dict)
     wing: str = ""
     fx: str = ""
     hidden_parts: set = field(default_factory=set)
     fx_offset_of: Callable[[str], tuple] = lambda _key: (0, 0)
+    layer_scale_of: Callable[[str], float] = lambda _key: 1.0
 
 
 @dataclass
@@ -88,9 +92,14 @@ class LayerStack:
     fx_offsets: dict = field(default_factory=dict)      # {层下标: (dx, dy)}，只有特效层有
     part_keys: list = field(default_factory=list)       # 每层的名字，和 layers 严格同序
     fx_layer_indices: set = field(default_factory=set)  # 可以 Ctrl+方向键微调的层（不含穿戴翅膀，M28）
+    layer_scales: dict = field(default_factory=dict)    # M48：{层下标: 缩放系数}，只记 != 1.0 的非特效层
 
     def as_tuple(self) -> tuple:
-        """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。"""
+        """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。
+
+        ⚠ 刻意保持 4 元组：app.py / golden_frames.py / 多个测试都在解包它。
+        缩放走 layer_scales 字段，不进这个元组。
+        """
         return self.layers, self.flat_mask, self.fx_offsets, self.part_keys
 
 
@@ -323,6 +332,20 @@ def _append_dressed_part(stack: LayerStack, grp, dress_key: str, by_key: dict,
     return idx
 
 
+def _fill_layer_scales(stack: LayerStack, look: LookConfig) -> None:
+    """M48：给各层填缩放系数（只记 != 1.0 的非特效层）。
+
+    key 沿用 part_keys 的命名空间（组内层 = toggle_key，穿戴层 = 资源名），
+    和 hidden_parts / fx_offsets 一致。特效层不参与：它按层并集居中，没有画布语义。
+    """
+    for idx, key in enumerate(stack.part_keys):
+        if idx < len(stack.flat_mask) and stack.flat_mask[idx]:
+            continue
+        s = look.layer_scale_of(key)
+        if s != 1.0:
+            stack.layer_scales[idx] = s
+
+
 # =====================================================================
 # 总入口
 # =====================================================================
@@ -348,6 +371,7 @@ def build_stack(target, direction: str, action: str,
                 stack.fx_offsets = {0: look.fx_offset_of(part.name)}
         # M28：单部件视图下，特效自身就是可微调层
         stack.fx_layer_indices = {0} if part.is_flat else set()
+        _fill_layer_scales(stack, look)
         return stack
 
     # ---------------- 组视图 ----------------
@@ -389,4 +413,5 @@ def build_stack(target, direction: str, action: str,
     idx = _append_dressed_part(stack, grp, look.fx, ctx.fx_by_key, direction, action, look)
     if idx is not None:
         stack.fx_layer_indices.add(idx)       # 穿戴的特效可微调
+    _fill_layer_scales(stack, look)           # M48：层缩放（part_keys 已全部定稿）
     return stack

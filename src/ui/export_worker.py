@@ -33,6 +33,7 @@ class ExportWorker(QThread):
             # ② 渲染：和预览走同一份代码（core/render.py）
             job = SequenceRender(self._stack.layers, flat_mask=self._stack.flat_mask,
                                  fx_offsets=self._stack.fx_offsets,
+                                 layer_scales=self._stack.layer_scales,
                                  canvas_align=self._canvas_align)
             frames = [img for _i, img, _label in
                       job.frames(should_stop=self.isInterruptionRequested)]

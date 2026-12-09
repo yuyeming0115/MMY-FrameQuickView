@@ -26,6 +26,10 @@
 - **多余动作识别与安全清理（M43）**：超出模板 `action_rules` 或模板外的未知动作在 B 区按钮矩阵显示琥珀
   「多」角标；按钮右键与左栏右键均支持清单确认后通过 `QFile.moveToTrash` 安全移入系统回收站（兼容散帧与图集）
   并自动刷新视图
+- **层缩放（M48）**：显示层列表里**右键**某个部件（影子等）→ 选 20%–100% 的比例，
+  该层绕**原始画布中心**缩小、轴心原地不动（不用回 Blender 重渲）；比例按部件名记忆
+  （QSettings `layering/layer_scale/{key}`），A/B 区与所有导出格式一致。
+  **只改预览/导出，不写回磁盘**（缩放结果由用户自己上传 SVN）；只缩小不放大、特效层不参与
 
 ## 技术栈
 
@@ -179,6 +183,7 @@ MMY-FrameQuickView/
 │   │   ├── imageops.py        # 包围盒裁剪（并集bbox）、单帧合成 composite_layers
 │   │   ├── compose.py         # M45：叠层配方 build_stack（叠哪些层、穿戴什么；无 Qt，预览/导出共用）
 │   │   ├── render.py          # M45：序列渲染 SequenceRender（一串对齐好的帧；无 Qt，预览/导出共用）
+│   │   ├── framecache.py      # M47：预览帧缓存（键含 layer_scales，M48）
 │   │   └── export/            # M45：动画导出（gif / apng / webp；batch.py 批量导出：整个角色/当前方向/展示合集）
 │   └── ui/
 │       ├── drop_zone.py       # 拖拽区

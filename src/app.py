@@ -140,6 +140,7 @@ class MainWindow(QMainWindow):
         self._dressed_weapon: dict[str, str] = self._load_dressed_look("weapon")
         # M28：真正的特效层下标（穿戴的翅膀也算 flat 层，但不需要微调 → 排除）
         self._fx_layer_indices: set[int] = set()
+        self._layer_scales: dict[int, float] = {}        # M48：层缩放 {层下标: 系数}
         self._export_worker: ExportWorker | BatchExportWorker | None = None   # M45：正在进行的导出（同一时间只做一个）
         self._export_progress: QProgressDialog | None = None                 # M45：批量导出的进度条
         # fills 警告检测开关（M37 起默认关：BOSS/主角等无 fills 部件的资源满屏 🟠 降噪；
@@ -321,6 +322,7 @@ class MainWindow(QMainWindow):
         self.anim_view.set_matrix_widget(self.matrix)
         self.anim_view.part_toggles_signal().connect(self._on_part_toggled)
         self.anim_view.fx_offset_changed.connect(self._on_fx_offset_changed)
+        self.anim_view.layer_scale_changed_signal().connect(self._on_layer_scale_changed)  # M48 层缩放
         self.anim_view.fx_dressed_signal().connect(self._on_fx_dressed)  # M26 穿戴特效
         self.anim_view.wing_dressed_signal().connect(self._on_wing_dressed)  # M28 穿戴翅膀
         self.anim_view.look_dressed_signal().connect(self._on_look_dressed)  # M38 穿戴时装/头发/武器
@@ -819,7 +821,10 @@ class MainWindow(QMainWindow):
         display = self._display_parts(grp)
         parts = {self._toggle_key(p, display): self._toggle_label(p, display)
                  for p in display}
-        self.anim_view.show_part_toggles(parts, self._hidden_parts)
+        # M48：非特效层可以缩放（轴心 = 原始画布中心）；把各自记住的比例一并传下去
+        scalable = {self._toggle_key(p, display) for p in display if not p.is_flat}
+        scales = {k: self._get_layer_scale(k) for k in scalable}
+        self.anim_view.show_part_toggles(parts, self._hidden_parts, scalable, scales)
         # M26：注入全局特效库下拉框，并恢复该套装上次穿戴的特效
         self.anim_view.set_fx_library(
             [(p.name, self._fx_display_name(p)) for p in self._fx_library],
@@ -1323,6 +1328,7 @@ class MainWindow(QMainWindow):
             fx=self._dressed_fx.get(key, ""),
             hidden_parts=set(self._hidden_parts),
             fx_offset_of=self._get_fx_offset,
+            layer_scale_of=self._get_layer_scale,
         )
 
     def _layers_for_current(self) -> tuple[
@@ -1341,11 +1347,13 @@ class MainWindow(QMainWindow):
         """
         direction, action = self.matrix.current()
         if not direction or not action:
+            self._layer_scales = {}
             return [], [], {}, []
         target = self._part if self._part is not None else self._group
         stack = compose.build_stack(target, direction, action,
                                     self._look_for(self._group), self._compose_ctx())
         self._fx_layer_indices = stack.fx_layer_indices
+        self._layer_scales = stack.layer_scales          # M48：层缩放
         return stack.as_tuple()
 
     def _load_dressed_fx(self) -> dict[str, str]:
@@ -1405,12 +1413,57 @@ class MainWindow(QMainWindow):
         self._settings.setValue(f"layering/fx_offset/{key}", f"{dx},{dy}")
         self._settings.sync()
 
+    # ---------------- M48：层缩放（只缩小，轴心 = 该层原始画布中心）----------------
+    _SCALE_MIN, _SCALE_MAX = 0.10, 1.00
+
+    def _get_layer_scale(self, key: str) -> float:
+        """从 QSettings 读取某层的缩放系数，默认 1.0（不缩放）；读不到/越界一律回退。"""
+        val = self._settings.value(f"layering/layer_scale/{key}", "1.0", type=str)
+        try:
+            s = float(val)
+        except (ValueError, TypeError):
+            return 1.0
+        if not (self._SCALE_MIN <= s <= self._SCALE_MAX):
+            return 1.0
+        return s
+
+    def _set_layer_scale(self, key: str, s: float) -> None:
+        """保存某层的缩放系数到 QSettings。"""
+        self._settings.setValue(f"layering/layer_scale/{key}", f"{s:.4f}")
+        self._settings.sync()
+
+    def _all_layer_scales(self) -> dict[str, float]:
+        """整组预读全部层的缩放系数（给后台线程用：QSettings 不能跨线程读）。"""
+        self._settings.beginGroup("layering/layer_scale")
+        out: dict[str, float] = {}
+        for k in self._settings.childKeys():
+            try:
+                s = float(self._settings.value(k, "1.0", type=str))
+            except (ValueError, TypeError):
+                continue
+            if self._SCALE_MIN <= s <= self._SCALE_MAX and s != 1.0:
+                out[k] = s
+        self._settings.endGroup()
+        return out
+
+    def _on_layer_scale_changed(self, part_key: str, s: float) -> None:
+        """M48：右键菜单改了某层缩放 → 存 QSettings → A区 + B区都重刷。
+
+        注意和 _on_fx_offset_changed 的区别：那个只刷 B区（偏移只影响动画），
+        缩放会改变 A区每一格的缩略图，所以必须走 _after_matrix_change。
+        """
+        self._set_layer_scale(part_key, s)
+        self.statusBar().showMessage(
+            f"🔍 层缩放 [{part_key}] → {s:.0%}（轴心 = 画布中心）", 3000)
+        self._after_matrix_change()
+
     def _show_grid(self) -> None:
         if self._group is None and self._part is None:
             return
         layers, flat_mask, fx_offsets, _keys = self._layers_for_current()
         self.grid_view.show_sequence(layers, flat_mask, fx_offsets,
-                                     canvas_align=self._canvas_align)
+                                     canvas_align=self._canvas_align,
+                                     layer_scales=self._layer_scales)
 
     def _show_anim(self) -> None:
         """B 区同步加载当前组合的动画。"""
@@ -1422,7 +1475,8 @@ class MainWindow(QMainWindow):
         # M28：告知画布哪些层是真特效（Ctrl+方向键微调目标），穿戴翅膀会被排除
         self.anim_view.set_fx_layer_indices(self._fx_layer_indices)
         self.anim_view.show_sequence(layers, flat_mask, fx_offsets,
-                                     canvas_align=self._canvas_align)
+                                     canvas_align=self._canvas_align,
+                                     layer_scales=self._layer_scales)
 
     def _refresh_status(self) -> None:
         """状态栏：帧数 / 帧号连续性 / 缺漏 / 配套摘要。"""
@@ -1744,7 +1798,7 @@ class MainWindow(QMainWindow):
 
         平时 LookConfig 里的特效偏移是「用到哪个才去 QSettings 读」。批量导出在后台线程里跑，
         不能在线程里读界面线程的 QSettings，所以这里先在主线程把所有特效的偏移一次读好，
-        后台线程只查这个字典。
+        后台线程只查这个字典。M48 的层缩放同理（整组预读）。
         """
         look = self._look_for(grp)
         names = set(self._fx_by_key)
@@ -1752,6 +1806,8 @@ class MainWindow(QMainWindow):
             names |= {p.name for p in self._result.parts if p.is_flat}
         offsets = {n: self._get_fx_offset(n) for n in names}
         look.fx_offset_of = lambda key, _o=offsets: _o.get(key, (0, 0))
+        scales = self._all_layer_scales()
+        look.layer_scale_of = lambda key, _d=scales: _d.get(key, 1.0)
         return look
 
     def _on_part_list_export_requested(self, key: str) -> None:
@@ -2013,9 +2069,16 @@ class MainWindow(QMainWindow):
                     return
         # 「按内容裁剪」时一律按原始画布渲染再裁（同单个导出）
         canvas_align = True if opts.crop_padding is not None else self._canvas_align
+        # M48：多角色批量导出刻意不跟预览状态走（不带手动关掉的显示层、不带手动穿戴），
+        # 但层缩放是「资源本身的属性」而不是「当前调试状态」，应该生效。
+        # 所以只带缩放、其余全默认；比例在主线程预读好（后台线程不能读 QSettings）。
+        scales = self._all_layer_scales()
+        scale_only_look = lambda _t, _d=scales: compose.LookConfig(
+            layer_scale_of=lambda k, _d=_d: _d.get(k, 1.0))
         worker = MultiExportWorker(sel, self._compose_ctx(), opts, out_dir, self, scope=scope, dirs=dirs,
                                    actions=acts, flat=flat, short=short, skip_existing=skip,
-                                   canvas_align=canvas_align, labels=dlg.label_enabled())
+                                   canvas_align=canvas_align, labels=dlg.label_enabled(),
+                                   look_for=scale_only_look)
         self._export_worker = worker
         progress = QProgressDialog("准备导出…", "取消", 0, max(1, n), self)
         progress.setWindowTitle("批量导出")

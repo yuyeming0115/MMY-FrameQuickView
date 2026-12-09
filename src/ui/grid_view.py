@@ -452,6 +452,7 @@ class GridView(QFrame):
         flat_mask: list[bool] | None = None,
         fx_offsets: dict[int, tuple[int, int]] | None = None,
         canvas_align: bool = False,
+        layer_scales: dict[int, float] | None = None,
     ) -> None:
         """layers[0] 为最底层；单层即普通序列，多层即同 ID 叠层合成。
 
@@ -460,10 +461,13 @@ class GridView(QFrame):
 
         canvas_align（M34）：固定画布对齐——窗口=原始渲染画布、普通层不平移，
         跨视图（有无武器/不同部件组合）角色位置纹丝不动。
+
+        layer_scales（M48）：层缩放 {层下标: 系数}，轴心 = 该层原始画布中心。
         """
         self._stop_worker()
         # M44.1：先记下调用方给的参数，切换模式时可以原样重放
-        self._last_args = (layers, flat_mask, fx_offsets)
+        # ⚠ M48：layer_scales 也要存进去，否则切「原图/自适应」会悄悄丢掉缩放
+        self._last_args = (layers, flat_mask, fx_offsets, layer_scales)
         self._requested_align = canvas_align
         if not layers or all(len(layer) == 0 for layer in layers):
             self._clear_cells()
@@ -480,7 +484,7 @@ class GridView(QFrame):
         effective_align = canvas_align and self.mode() == "orig"
         self._canvas_align = effective_align        # 标题文案用：实际生效的对齐方式
         self._worker = DecodeWorker(layers, flat_mask=flat_mask, fx_offsets=fx_offsets,
-                                    canvas_align=effective_align)
+                                    canvas_align=effective_align, layer_scales=layer_scales)
         self._worker.frame_ready.connect(self._on_frame)
         self._worker.finished.connect(self._on_done)
         self._worker.start()
@@ -720,8 +724,9 @@ class GridView(QFrame):
         if self._requested_align and self._last_args is not None:
             want_align = mode == "orig"
             if want_align != self._canvas_align:
-                layers, flat_mask, fx_offsets = self._last_args
-                self.show_sequence(layers, flat_mask, fx_offsets, canvas_align=True)
+                layers, flat_mask, fx_offsets, layer_scales = self._last_args
+                self.show_sequence(layers, flat_mask, fx_offsets, canvas_align=True,
+                                   layer_scales=layer_scales)
                 return
         if self._loaded:
             self._build_cells()
