@@ -443,6 +443,9 @@ class MainWindow(QMainWindow):
         self._blank_generation += 1
         from .core.atlas import clear_atlas_cache
         clear_atlas_cache()
+        # M47：文件内容可能已变（首次拖入 / 自动重扫），预览帧缓存全部作废
+        from .core import framecache
+        framecache.clear()
         self._result = scan_root(folder, self._tpl, char_type_of=self._namemap.char_type)
         # M26：全局特效库——所有 flat 特效，无论物理位置（套装目录内 / 最外层
         # 独立文件夹），供任意套装穿戴，无需复制到每个套装目录。
@@ -1552,6 +1555,9 @@ class MainWindow(QMainWindow):
                 w.wait()
         from .core.atlas import clear_atlas_cache
         clear_atlas_cache()
+        # M47：即将移入回收站，缓存里的帧已不可信
+        from .core import framecache
+        framecache.clear()
 
     def _current_cleanup_targets(self) -> tuple[list[PartData], IdGroup | None]:
         if self._part is not None:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from ..core import framecache
 from ..core.render import SequenceRender
 
 
@@ -46,6 +47,25 @@ class DecodeWorker(QThread):
         QThread.finished.__get__(self, type(self)).connect(self.thread_done)
 
     def run(self) -> None:
+        # ---- M47：先查缓存 ----
+        # A/B 两区加载同一条序列时，第二个 worker 直接命中，不必再解码一遍；
+        # 来回切同一动作、反复微调特效偏移同理。
+        # 自定义 labels 不进缓存键（没有调用方传，且它只影响帧号标签不影响画面）。
+        use_cache = self._labels is None
+        key = (framecache.make_key(self._layers, self._flat_mask,
+                                   self._fx_offsets, self._canvas_align)
+               if use_cache else None)
+        if key is not None:
+            hit = framecache.get(key)
+            if hit is not None:
+                frames, self.all_blank = hit
+                for i, img, label in frames:
+                    if self.isInterruptionRequested():
+                        return
+                    self.frame_ready.emit(i, img, label)
+                self.finished.emit(len(frames))
+                return
+
         # 第一步：预计算（打开所有帧文件、算对齐）——在后台线程里做，不卡界面
         # should_stop 也传给预计算：切换资源时旧任务能立刻收手，不必跑完整批解码
         job = SequenceRender(self._layers, self._labels, self._flat_mask,
@@ -53,10 +73,15 @@ class DecodeWorker(QThread):
                              should_stop=self.isInterruptionRequested)
         # 第二步：逐帧合成，每合成一帧就发给界面
         # should_stop：别处调用 requestInterruption() 时可以提前结束
+        collected: list = []
         n = 0
         for i, img, label in job.frames(should_stop=self.isInterruptionRequested):
             self.frame_ready.emit(i, img, label)
+            collected.append((i, img, label))
             n += 1
         # all_blank 在逐帧合成时累计，必须等 frames() 跑完再取
         self.all_blank = job.all_blank
+        # 只缓存完整跑完的序列：被中断的残缺序列不能给下一次用
+        if key is not None and n == job.total and not self.isInterruptionRequested():
+            framecache.put(key, collected, self.all_blank)
         self.finished.emit(n)
