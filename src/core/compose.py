@@ -273,6 +273,37 @@ def dressed_look_parts(grp: "IdGroup", display: list, look: LookConfig, ctx: Com
     return out
 
 
+def scalable_parts(grp: "IdGroup", look: LookConfig, ctx: ComposeContext) -> list:
+    """M49：整组缩放 / 按层导出要覆盖的部件（返回 PartData 列表，按资源名去重）。
+
+    范围 = 本组 + 跨ID形象组合（display_parts）+ 穿戴时装/头发/武器（dressed_look_parts）
+    + 穿戴的翅膀（look.wing）。主角的不同 ID、坐骑的前后层与影子、伙伴怪物都在一起。
+
+    两个刻意的取舍：
+    - **不看 look.hidden_parts**：build_stack 会跳过被关停的层，但缩放是「资源本身的属性」，
+      关停只是预览开关——关掉的影子也该跟着缩。
+    - **排除特效层（is_flat）**：特效按层并集居中，没有画布语义，不参与缩放。
+
+    与 build_stack 的差别：build_stack 只在某个 (方向,动作) 下取帧，这里不涉及方向动作，
+    所以不需要「帧缺失时退回第一个可用组合」那套逻辑。
+    """
+    if grp is None:
+        return []
+    display = display_parts(grp, ctx)
+    out = list(display) + dressed_look_parts(grp, display, look, ctx)
+    wing = ctx.wing_by_key.get(look.wing) if look.wing else None
+    if wing is not None and not any(q.name == wing.name for q in grp.parts):
+        out.append(wing)
+    seen: set = set()
+    res: list = []
+    for p in out:
+        if p.is_flat or p.name in seen:
+            continue
+        seen.add(p.name)
+        res.append(p)
+    return res
+
+
 def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
     """M38：穿戴形象组部件的排序条目 `(排序键, 帧列表, 是否特效层, 层名, 缩放 key)`。
 

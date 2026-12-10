@@ -35,7 +35,8 @@ from .ui.button_matrix import ButtonMatrix
 from .ui.cleanup_dialog import CleanupConfirmDialog
 from .ui.drop_zone import DropZone
 from .ui.export_dialog import ExportDialog      # M45：导出弹窗
-from .ui.export_worker import BatchExportWorker, ExportWorker, MultiExportWorker      # M45：导出后台线程
+from .ui.export_worker import (BatchExportWorker, ExportWorker, LayerScatterWorker,
+                               MultiExportWorker)      # M45/M49：导出后台线程
 from .ui.multi_export_dialog import MultiExportDialog   # M46：批量导出多个角色的弹窗
 from .ui.grid_view import GridView
 from .ui.ad_matrix import StatsCard   # M44.3：右栏「帧数账目」（取代悬浮 HUD）
@@ -295,6 +296,10 @@ class MainWindow(QMainWindow):
         # M48：左栏右键「缩放该部件」——单部件视图下右栏没有「显示层」面板，只能从这里调
         self.part_list.scale_of = self._get_layer_scale
         self.part_list.part_scale_requested.connect(self._on_layer_scale_changed)
+        # M49：组头右键「整组缩放」+「按层导出散帧」
+        self.part_list.group_parts_of = self._group_scale_parts
+        self.part_list.group_scale_requested.connect(self._on_group_scale_changed)
+        self.part_list.layer_scatter_requested.connect(self._on_layer_scatter_requested)
         splitter.addWidget(self.part_list)
 
         right = QWidget()
@@ -431,6 +436,7 @@ class MainWindow(QMainWindow):
             ("End", lambda: self.anim_view.goto_edge(last=True)),
             ("Ctrl+E", self._on_export_requested),        # M45：导出当前动画
             ("Ctrl+Shift+E", self._on_multi_export_requested),   # M46：批量导出多个角色
+            ("Ctrl+Alt+E", self._on_layer_scatter_requested),    # M49：按层导出散帧（当前组）
         ]
         self._shortcuts: list[QShortcut] = []
         for keys, handler in bindings:
@@ -1464,6 +1470,44 @@ class MainWindow(QMainWindow):
             f"🔍 层缩放 [{part_key}] → {s:.0%}（轴心 = 画布中心）", 3000)
         self._after_matrix_change()
 
+    # ---------------- M49：组头整组缩放 ----------------
+    def _group_scale_parts(self, group_key: str) -> list[str]:
+        """这一组参与合成的全部可缩放部件的资源名。
+
+        范围 = 本组 + 跨ID形象组合 + 穿戴时装/头发/武器 + 穿戴翅膀（特效不参与）。
+        主角的不同 ID、坐骑的前后层与影子、伙伴怪物都在里面。
+        """
+        if self._result is None:
+            return []
+        grp = next((g for g in self._result.groups if g.key == group_key), None)
+        if grp is None:
+            return []
+        try:
+            parts = compose.scalable_parts(grp, self._look_for(grp), self._compose_ctx())
+        except Exception:
+            return []
+        return [p.name for p in parts]
+
+    def _on_group_scale_changed(self, group_key: str, s: float) -> None:
+        """M49：组头右键「整组缩放」→ 把这一组所有部件设成同一比例。
+
+        缩放 key 是资源名，所以改了之后其它组用到同一个部件时也会跟着变——
+        这是有意的：缩放是「资源本身的属性」，不是「当前这一组的显示状态」。
+        """
+        names = self._group_scale_parts(group_key)
+        if not names:
+            self.statusBar().showMessage("🔍 整组缩放：这一组没有可缩放的部件", 4000)
+            return
+        for n in names:
+            self._set_layer_scale(n, s)
+        self.statusBar().showMessage(
+            f"🔍 整组缩放 → {s:.0%}（{len(names)} 个部件，轴心 = 画布中心）", 4000)
+        # 重新灌一遍右栏「显示层」，按钮文字才会带上新的比例后缀
+        if self._group is not None and self._group.key == group_key:
+            self._on_group_selected(group_key)
+        else:
+            self._after_matrix_change()
+
     def _show_grid(self) -> None:
         if self._group is None and self._part is None:
             return
@@ -2099,6 +2143,92 @@ class MainWindow(QMainWindow):
         worker.report_ready.connect(self._on_batch_done)
         worker.failed.connect(self._on_batch_failed)
         self.statusBar().showMessage(f"⤓ 正在批量导出 {len(sel)} 个角色（{n} 个文件）…")
+        progress.show()
+        worker.start()
+
+    # ---------------- M49：按层导出散帧 ----------------
+    def _on_layer_scatter_requested(self, group_key: str = "") -> None:
+        """组头右键「按层导出散帧」：把缩放后的部件按原目录结构写成散帧 PNG。
+
+        产出 `{输出目录}/{资源名}/{方向}/{动作}/{原帧号}.png`，画布尺寸与原图一致、
+        帧号不重编号，由美术自己的工具打成图集后覆盖更新。
+
+        ⚠ 只导出到扫描根**之外**的新目录，绝不碰源文件——所以 `is_inside` 命中时
+        直接拒绝，不像其它导出那样给「仍然导出」的选项。
+        """
+        if self._result is None:
+            self.statusBar().showMessage("⤓ 按层导出：请先加载资源目录", 4000)
+            return
+        grp = None
+        if group_key:
+            grp = next((g for g in self._result.groups if g.key == group_key), None)
+        if grp is None:
+            grp = self._group
+        if grp is None:
+            self.statusBar().showMessage("⤓ 按层导出：请在左栏点一个组头（不是单个部件）", 4000)
+            return
+        if self._export_worker is not None and self._export_worker.isRunning():
+            self.statusBar().showMessage("⤓ 上一个导出还没完成，请稍等", 4000)
+            return
+
+        try:
+            all_parts = compose.scalable_parts(grp, self._look_for(grp), self._compose_ctx())
+        except Exception as e:
+            QMessageBox.warning(self, "按层导出散帧", f"算不出这一组的部件：{e}")
+            return
+        scales = self._all_layer_scales()
+        # 默认只导出缩放 ≠ 100% 的部件：只需要替换改过的那些，其余沿用原文件
+        parts = [p for p in all_parts if scales.get(p.name, 1.0) != 1.0]
+        if not parts:
+            QMessageBox.information(
+                self, "按层导出散帧",
+                "这一组没有缩放过的部件（都是 100%）。\n\n"
+                "先在显示层或组头右键里把某个部件缩小，再来导出。")
+            return
+
+        root = self._last_folder or self._result.root
+        default_dir = default_output_dir(Path(root)) / "按层散帧"
+        saved = self._settings.value("export/scatter_dir", "", type=str).strip()
+        start_dir = Path(saved) if saved and Path(saved).parent.exists() else default_dir
+        chosen = QFileDialog.getExistingDirectory(self, "选择输出目录（必须在资源目录之外）",
+                                                  str(start_dir))
+        if not chosen:
+            return
+        out_dir = Path(chosen)
+        if is_inside(out_dir, Path(root)):
+            QMessageBox.warning(
+                self, "按层导出散帧",
+                f"输出目录在正在浏览的资源目录里面：\n{out_dir}\n\n"
+                "这个功能只写新文件、绝不改源文件，所以不能导出到资源目录里。\n"
+                "请换一个资源目录之外的位置。")
+            return
+        self._settings.setValue("export/scatter_dir", str(out_dir))
+        self._settings.sync()
+
+        exist = [out_dir / p.name for p in parts if (out_dir / p.name).exists()]
+        if exist:
+            ans = QMessageBox.question(
+                self, "按层导出散帧",
+                f"有 {len(exist)} 个部件文件夹已存在，例如：\n{exist[0]}\n\n覆盖这些文件夹里的同名帧吗？")
+            if ans != QMessageBox.Yes:
+                return
+
+        worker = LayerScatterWorker(parts, out_dir, self._tpl, scales, self)
+        self._export_worker = worker
+        n = sum(len(col) for p in parts for col in p.matrix.values())
+        progress = QProgressDialog("准备导出…", "取消", 0, max(1, n), self)
+        progress.setWindowTitle("按层导出散帧")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(worker.requestInterruption)
+        self._export_progress = progress
+        worker.progress.connect(self._on_batch_progress)
+        worker.report_ready.connect(self._on_batch_done)
+        worker.failed.connect(self._on_batch_failed)
+        self.statusBar().showMessage(
+            f"⤓ 正在按层导出 {len(parts)} 个部件（{n} 个动作）…")
         progress.show()
         worker.start()
 

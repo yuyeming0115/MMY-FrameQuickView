@@ -126,6 +126,36 @@ def _paste_clipped(canvas: Image.Image, im: Image.Image, off: tuple[int, int]) -
     canvas.alpha_composite(im, (max(0, x), max(0, y)))
 
 
+def layer_frame_image(p, scale: float = 1.0) -> Image.Image:
+    """把一帧还原成它自己的**原始画布**（整张、透明底），需要时绕画布中心缩放（M49 按层导出）。
+
+    预览（composite_layers）和按层导出共用这一份，保证「导出 = 预览」：
+    缩放轴心、滤波器、裁剪规则都走 scale_about / _paste_clipped，不另写一套。
+
+    p 可以是散帧 Path，也可以是图集帧 AtlasFrame（鸭子类型，靠 hasattr 区分）：
+    - 散帧：图片本身就是整张画布，左上角在 (0, 0)
+    - 图集帧：只有有效像素那一块，要按 canvas_bbox 贴回 canvas_size 的画布；
+      canvas_bbox 为 None（空帧）时返回整张全透明画布
+
+    scale >= 1.0 时不做任何缩放（与预览的「缺省 = 不缩放」一致）。
+    """
+    cw, ch = frame_size(p)
+    canvas = Image.new("RGBA", (max(1, cw), max(1, ch)), (0, 0, 0, 0))
+    if hasattr(p, "get_cropped_image"):
+        lb = getattr(p, "canvas_bbox", None)
+        if lb is None:
+            return canvas                              # 空帧：整张透明
+        im = p.get_cropped_image()
+        top_left = (lb[0], lb[1])
+    else:
+        im = Image.open(p).convert("RGBA")
+        top_left = (0, 0)
+    if scale < 1.0:
+        im, top_left = scale_about(im, (cw // 2, ch // 2), scale, top_left=top_left)
+    _paste_clipped(canvas, im, top_left)
+    return canvas
+
+
 def composite_layers(
     frame_paths: list[Path | None],
     bbox: BBox,
