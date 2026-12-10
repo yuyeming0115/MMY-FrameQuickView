@@ -607,8 +607,8 @@ class PartToggles(QFrame):
 
         self._items: list[tuple[str, QPushButton]] = []
         self._visible: dict[str, bool] = {}
-        self._labels: dict[str, str] = {}          # M48：{part key: 中文名}，改文字时用
-        self._scales: dict[str, float] = {}         # M48：{part key: 缩放系数}
+        self._labels: dict[str, str] = {}          # M48：{行 key: 中文名}，改文字时用
+        self._scale_info: dict[str, tuple[str, float]] = {}   # M48：{行 key: (缩放 key, 比例)}
 
     # ---------------- M26/M28：穿戴行（特效 / 翅膀）----------------
     @staticmethod
@@ -712,12 +712,14 @@ class PartToggles(QFrame):
         return max(ws) if ws else 0
 
     def set_parts(self, parts: dict[str, str], hidden: set[str],
-                  scalable: set[str] | None = None,
-                  scales: dict[str, float] | None = None) -> None:
+                  scale_info: dict[str, tuple[str, float]] | None = None) -> None:
         """parts = {part 名: 中文名}；hidden = 当前应隐藏的 part 集合。
 
-        scalable = 可以缩放的 part key（非特效层）；scales = {part key: 当前缩放系数}。
-        M48：可缩放的行挂右键菜单，不动布局——content_height() 把每行硬编码成 24px，
+        scale_info（M48）= {行 key: (缩放 key, 当前比例)}，只有列在里面的行能缩放。
+        缩放 key 是**资源名**（如 50302401_shadow），和行 key（toggle_key，如 shadow）
+        不一定相同——同一个资源在组视图和单部件视图里要用同一份缩放记忆。
+
+        可缩放的行挂右键菜单，不动布局——content_height() 把每行硬编码成 24px，
         加控件会撑高行导致面板裁切。
 
         清旧按钮时先 hide 再延迟销毁：removeWidget 只解除布局管理，控件
@@ -730,11 +732,12 @@ class PartToggles(QFrame):
         self._items.clear()
         self._visible.clear()
 
-        scalable = scalable or set()
-        scales = scales or {}
+        scale_info = scale_info or {}
         for part, cn in parts.items():
             is_hidden = part in hidden
-            btn = QPushButton(self._row_text(part, cn, not is_hidden, scales.get(part, 1.0)))
+            info = scale_info.get(part)
+            scale_key, scale = info if info else ("", 1.0)
+            btn = QPushButton(self._row_text(part, cn, not is_hidden, scale))
             btn.setCheckable(True)
             btn.setChecked(not is_hidden)
             btn.setFixedHeight(24)
@@ -745,16 +748,17 @@ class PartToggles(QFrame):
                 "QPushButton:hover { border-color: #D4AF37; }"
             )
             btn.clicked.connect(lambda _, p=part, b=btn: self._on_clicked(p, b))
-            if part in scalable:
+            if info:
                 btn.setContextMenuPolicy(Qt.CustomContextMenu)
                 btn.customContextMenuRequested.connect(
-                    lambda pos, p=part, c=cn, b=btn: self._show_scale_menu(p, c, b, pos))
+                    lambda pos, p=part, c=cn, b=btn, k=scale_key:
+                    self._show_scale_menu(p, c, b, pos, k))
                 btn.setToolTip("右键：缩放这一层（轴心 = 画布中心）")
             self._list.addWidget(btn)
             self._items.append((part, btn))
             self._visible[part] = not is_hidden
         self._labels = dict(parts)
-        self._scales = dict(scales)
+        self._scale_info = dict(scale_info)
 
     @staticmethod
     def _row_text(part: str, cn: str, visible: bool, scale: float) -> str:
@@ -764,11 +768,12 @@ class PartToggles(QFrame):
             text += f" · {scale:.0%}"
         return text
 
-    def _show_scale_menu(self, part: str, cn: str, btn: QPushButton, pos) -> None:
+    def _show_scale_menu(self, part: str, cn: str, btn: QPushButton, pos,
+                         scale_key: str) -> None:
         """M48：右键菜单选这一层的缩放比例（轴心 = 该层原始画布中心，只缩小不放大）。"""
         from PySide6.QtWidgets import QMenu
 
-        current = self._scales.get(part, 1.0)
+        current = (self._scale_info.get(part) or ("", 1.0))[1]
         menu = QMenu(self)
         menu.setStyleSheet(
             "QMenu { background: #2A2E33; color: #E8E4D9; border: 1px solid #3A3F46; padding: 4px; border-radius: 4px; }"
@@ -790,16 +795,16 @@ class PartToggles(QFrame):
         if act is None:
             return
         s = 1.0 if act is reset else chosen.get(act, 1.0)
-        self._scales[part] = s
+        self._scale_info[part] = (scale_key, s)
         btn.setText(self._row_text(part, self._labels.get(part, ""),
                                    self._visible.get(part, True), s))
-        self.scale_changed.emit(part, s)
+        self.scale_changed.emit(scale_key, s)
 
     def _on_clicked(self, part: str, btn: QPushButton) -> None:
         visible = btn.isChecked()
         self._visible[part] = visible
-        btn.setText(self._row_text(part, self._labels.get(part, ""), visible,
-                                   self._scales.get(part, 1.0)))
+        scale = (self._scale_info.get(part) or ("", 1.0))[1]
+        btn.setText(self._row_text(part, self._labels.get(part, ""), visible, scale))
         self.toggled.emit(part, visible)
 
 
@@ -1141,16 +1146,15 @@ class AnimView(QFrame):
         self._canvas.set_current_dir(direction)
 
     def show_part_toggles(self, parts: dict[str, str], hidden: set[str],
-                          scalable: set[str] | None = None,
-                          scales: dict[str, float] | None = None) -> None:
+                          scale_info: dict[str, tuple[str, float]] | None = None) -> None:
         """组视图：显示右侧逐部件显隐 toggle。parts = {part 名: 中文名}。
 
-        scalable / scales（M48）：哪些行可缩放、各自当前缩放系数。
+        scale_info（M48）：{行 key: (缩放 key, 当前比例)}，只有列在里面的行能缩放。
         """
         self._toggles_active = True
         if self._dock_placeholder is not None:
             self._dock_placeholder.hide()
-        self._toggles.set_parts(parts, hidden, scalable, scales)
+        self._toggles.set_parts(parts, hidden, scale_info)
         # M36.2：面板开关关闭时保持隐藏（数据已就绪，打开开关即显示）
         if self._layer_btn.isChecked():
             self._toggles.show()

@@ -292,6 +292,9 @@ class MainWindow(QMainWindow):
         self.part_list.clean_extra_requested.connect(self._on_part_list_clean_extra_requested)
         self.part_list.export_requested.connect(self._on_part_list_export_requested)   # M45
         self.part_list.batch_export_requested.connect(self._on_multi_export_requested)  # M46
+        # M48：左栏右键「缩放该部件」——单部件视图下右栏没有「显示层」面板，只能从这里调
+        self.part_list.scale_of = self._get_layer_scale
+        self.part_list.part_scale_requested.connect(self._on_layer_scale_changed)
         splitter.addWidget(self.part_list)
 
         right = QWidget()
@@ -821,10 +824,14 @@ class MainWindow(QMainWindow):
         display = self._display_parts(grp)
         parts = {self._toggle_key(p, display): self._toggle_label(p, display)
                  for p in display}
-        # M48：非特效层可以缩放（轴心 = 原始画布中心）；把各自记住的比例一并传下去
-        scalable = {self._toggle_key(p, display) for p in display if not p.is_flat}
-        scales = {k: self._get_layer_scale(k) for k in scalable}
-        self.anim_view.show_part_toggles(parts, self._hidden_parts, scalable, scales)
+        # M48：非特效层可以缩放（轴心 = 原始画布中心）。缩放 key 一律用资源名
+        # （PartData.name），组视图和单部件视图共用同一份记忆。
+        # {行 key(toggle_key): (缩放 key, 当前比例)}
+        scale_info = {
+            self._toggle_key(p, display): (p.name, self._get_layer_scale(p.name))
+            for p in display if not p.is_flat
+        }
+        self.anim_view.show_part_toggles(parts, self._hidden_parts, scale_info)
         # M26：注入全局特效库下拉框，并恢复该套装上次穿戴的特效
         self.anim_view.set_fx_library(
             [(p.name, self._fx_display_name(p)) for p in self._fx_library],

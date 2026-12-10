@@ -93,6 +93,7 @@ class LayerStack:
     part_keys: list = field(default_factory=list)       # 每层的名字，和 layers 严格同序
     fx_layer_indices: set = field(default_factory=set)  # 可以 Ctrl+方向键微调的层（不含穿戴翅膀，M28）
     layer_scales: dict = field(default_factory=dict)    # M48：{层下标: 缩放系数}，只记 != 1.0 的非特效层
+    scale_keys: list = field(default_factory=list)      # M48：每层的缩放 key（资源名），和 layers 严格同序
 
     def as_tuple(self) -> tuple:
         """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。
@@ -273,7 +274,7 @@ def dressed_look_parts(grp: "IdGroup", display: list, look: LookConfig, ctx: Com
 
 
 def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
-    """M38：穿戴形象组部件的排序条目 `(排序键, 帧列表, 是否特效层, 层名)`。
+    """M38：穿戴形象组部件的排序条目 `(排序键, 帧列表, 是否特效层, 层名, 缩放 key)`。
 
     ⚠ 是否特效层必须为 False（普通层语义）：这些部件与主体出自**同一张渲染
     画布**（如 875×875），按原始画布坐标叠加才与手上位置对齐。若走特效层
@@ -288,7 +289,7 @@ def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
         if ad is None or not ad.frames:
             continue
         rank = (0, ctx.tpl.layer_rank(p.part)) if ctx.tpl is not None else (0, 0)
-        out.append((rank, ad.frames, False, p.name))
+        out.append((rank, ad.frames, False, p.name, p.name))
     return out
 
 
@@ -327,6 +328,7 @@ def _append_dressed_part(stack: LayerStack, grp, dress_key: str, by_key: dict,
     stack.layers.append(ad.frames)
     stack.flat_mask.append(p.is_flat)
     stack.part_keys.append(p.name)
+    stack.scale_keys.append(p.name)
     if p.is_flat:
         stack.fx_offsets[idx] = look.fx_offset_of(p.name)
     return idx
@@ -335,10 +337,15 @@ def _append_dressed_part(stack: LayerStack, grp, dress_key: str, by_key: dict,
 def _fill_layer_scales(stack: LayerStack, look: LookConfig) -> None:
     """M48：给各层填缩放系数（只记 != 1.0 的非特效层）。
 
-    key 沿用 part_keys 的命名空间（组内层 = toggle_key，穿戴层 = 资源名），
-    和 hidden_parts / fx_offsets 一致。特效层不参与：它按层并集居中，没有画布语义。
+    缩放 key 一律用**资源名（PartData.name，如 50302401_shadow）**，不用 part_keys
+    里的 toggle_key（如 shadow / shadow·50302401）。原因：缩放是「资源本身的属性」，
+    在组视图和单部件视图里都必须生效；而 toggle_key 只在组视图里有意义，
+    单部件视图的 part_keys 是资源名——用 toggle_key 会导致「组视图里设了 70%，
+    切到单部件视图就不生效」（反之亦然）。
+
+    特效层不参与：它按层并集居中，没有画布语义。
     """
-    for idx, key in enumerate(stack.part_keys):
+    for idx, key in enumerate(stack.scale_keys):
         if idx < len(stack.flat_mask) and stack.flat_mask[idx]:
             continue
         s = look.layer_scale_of(key)
@@ -367,6 +374,7 @@ def build_stack(target, direction: str, action: str,
             stack.layers = [ad.frames]
             stack.flat_mask = [part.is_flat]
             stack.part_keys = [part.name]
+            stack.scale_keys = [part.name]
             if part.is_flat:
                 stack.fx_offsets = {0: look.fx_offset_of(part.name)}
         # M28：单部件视图下，特效自身就是可微调层
@@ -395,14 +403,15 @@ def build_stack(target, direction: str, action: str,
             rank = (1, len(tpl.layer_order))  # 组内特效排在所有普通部件之上
         else:
             rank = (0, tpl.layer_rank(p.part))
-        entries.append((rank, ad.frames if ad else [], p.is_flat, key))
+        entries.append((rank, ad.frames if ad else [], p.is_flat, key, p.name))
     entries.extend(_dressed_look_entries(grp, display, direction, action, look, ctx))
     entries.sort(key=lambda e: e[0])          # 稳定排序：同一排序键保持原先后顺序
 
-    for idx, (_rank, frames, is_flat, key) in enumerate(entries):
+    for idx, (_rank, frames, is_flat, key, scale_key) in enumerate(entries):
         stack.layers.append(frames)
         stack.flat_mask.append(is_flat)
         stack.part_keys.append(key)
+        stack.scale_keys.append(scale_key)
         if is_flat:
             stack.fx_offsets[idx] = look.fx_offset_of(key)
     # M28：记录「真正的特效层」下标（组内 flat 部件）——穿戴的翅膀虽也是

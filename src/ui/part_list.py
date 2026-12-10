@@ -48,6 +48,8 @@ class PartList(QFrame):
     clean_extra_requested = Signal(str)  # M43：左栏右键清理多余动作（传树项 key）
     export_requested = Signal(str)       # M45：左栏右键「导出该资源全部动画」（传树项 key）
     batch_export_requested = Signal()    # M46：点「⤓」按钮 / 右键「批量导出当前筛选的资源」（导出多个角色）
+    part_scale_requested = Signal(str, float)  # M48：左栏右键「缩放该部件」(资源名, 缩放系数)
+    scale_of = None                      # M48：查某资源当前缩放系数的函数（由 app 注入），(资源名) → float
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -551,6 +553,19 @@ class PartList(QFrame):
             menu.addSeparator()
             menu.addAction("复制文件夹路径", lambda: self._copy_text(folder_path))
 
+        # M48：缩放该部件（轴心 = 原始画布中心）。单部件视图下右栏没有「显示层」面板，
+        # 只能从这里调；组视图里改了也会同步（同一个资源名同一份记忆）。
+        scale_pd = None
+        act_scale = None
+        if not key.startswith("GRP:"):
+            pd_scale = self._parts.get(key)
+            if pd_scale is not None and not pd_scale.is_flat:
+                scale_pd = pd_scale
+                menu.addSeparator()
+                menu.addAction(f"🔍 缩放该部件（当前 {self._scale_of(scale_pd):.0%}）…",
+                               lambda: None)
+                act_scale = menu.actions()[-1]
+
         # M45：导出该资源的全部动画（弹出导出弹窗，默认选「整个角色」）
         menu.addSeparator()
         menu.addAction("⤓ 导出该资源全部动画…",
@@ -578,7 +593,41 @@ class PartList(QFrame):
                     f"🧹 清理多余动作（{len(extra_items)} 项）…",
                     lambda _=False, k=key: self.clean_extra_requested.emit(k),
                 )
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
+        if scale_pd is not None and act_scale is not None and chosen is act_scale:
+            self._pick_scale(scale_pd, self.tree.viewport().mapToGlobal(pos))
+
+    def _scale_of(self, pd) -> float:
+        """M48：某资源当前的缩放系数（由 app 注入的函数读，默认 1.0）。"""
+        if callable(self.scale_of):
+            try:
+                return float(self.scale_of(pd.name))
+            except (TypeError, ValueError):
+                return 1.0
+        return 1.0
+
+    def _pick_scale(self, pd, global_pos) -> None:
+        """M48：弹出比例选择菜单，选中后发 part_scale_requested（缩放 key = 资源名）。"""
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background: #2A2E33; color: #E8E4D9; border: 1px solid #3A3F46; padding: 4px; border-radius: 4px; }"
+            "QMenu::item { padding: 6px 18px; font-size: 14px; border-radius: 2px; }"
+            "QMenu::item:selected { background: #D4AF37; color: #1E2023; font-weight: bold; }"
+            "QMenu::item:disabled { color: #96A1AD; }"
+            "QMenu::separator { height: 1px; background: #3A3F46; margin: 4px 6px; }"
+        )
+        cur = self._scale_of(pd)
+        label = self._namemap.lookup(pd.name, pd.res_id) if self._namemap else None
+        head = menu.addAction(f"缩放 · {label or pd.name} · 轴心 = 画布中心")
+        head.setEnabled(False)
+        menu.addSeparator()
+        chosen: dict[object, float] = {}
+        for pct in (100, 90, 80, 70, 60, 50, 40, 30, 20):
+            act = menu.addAction(f"{pct}%" + ("   ✓" if abs(cur - pct / 100) < 1e-6 else ""))
+            chosen[act] = pct / 100
+        act = menu.exec(global_pos)
+        if act is not None and act in chosen:
+            self.part_scale_requested.emit(pd.name, chosen[act])
 
     @staticmethod
     def _copy_text(text: str) -> None:
