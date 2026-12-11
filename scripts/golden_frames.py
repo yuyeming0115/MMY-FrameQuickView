@@ -151,7 +151,12 @@ def current_recipe(win):
     return win._layers_for_current()
 
 
-def render(layers, flat_mask, fx_offsets, canvas_align: bool) -> list:
+def layer_scales_of(win) -> dict:
+    """M48：当前配方的层缩放 {层下标: 系数}；没有缩放时是空 dict。"""
+    return getattr(win, "_layer_scales", None) or {}
+
+
+def render(layers, flat_mask, fx_offsets, canvas_align: bool, layer_scales=None) -> list:
     """把叠层配方渲染成一串帧，返回 [(PIL.Image, 帧号标签), ...]。
 
     直接在当前线程调用 DecodeWorker.run()（不起后台线程），
@@ -160,7 +165,7 @@ def render(layers, flat_mask, fx_offsets, canvas_align: bool) -> list:
     from src.ui.worker import DecodeWorker
     out: list = []
     w = DecodeWorker(layers, flat_mask=flat_mask, fx_offsets=fx_offsets,
-                     canvas_align=canvas_align)
+                     canvas_align=canvas_align, layer_scales=layer_scales)
     w.frame_ready.connect(lambda _i, img, label: out.append((img, label)))
     w.run()
     return out
@@ -177,8 +182,8 @@ def img_hash(img) -> str:
     return h.hexdigest()[:16]      # 取前 16 位就够区分了，JSON 小一点
 
 
-def recipe_hash(layers, flat_mask, fx_offsets, part_keys) -> str:
-    """叠层配方的指纹：每层用了哪些帧文件、哪些是特效层、偏移多少、层名顺序。
+def recipe_hash(layers, flat_mask, fx_offsets, part_keys, layer_scales=None) -> str:
+    """叠层配方的指纹：每层用了哪些帧文件、哪些是特效层、偏移多少、层名顺序、缩放多少。
 
     画面指纹不一致时，先看配方指纹——配方不同说明是「叠哪些层」搬错了，
     配方相同画面不同说明是「渲染对齐」搬错了，能快速缩小排查范围。
@@ -189,6 +194,10 @@ def recipe_hash(layers, flat_mask, fx_offsets, part_keys) -> str:
         "off": {str(k): list(v) for k, v in sorted((fx_offsets or {}).items())},
         "keys": list(part_keys),
     }
+    # M48：只有真的在缩放时才把比例写进指纹——否则无缩放的配方指纹会全部对不上
+    # 已录制的标准答案，等于把「配方不同」和「画面不同」全搅在一起。
+    if layer_scales:
+        data["scale"] = {str(k): float(v) for k, v in sorted(layer_scales.items())}
     return hashlib.sha1(json.dumps(data, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
@@ -423,16 +432,17 @@ def run_cases(app, win, targets: list[dict], max_combos: int, fixed_combos: dict
             layers, fm, off, keys = current_recipe(win)
             if not layers:
                 continue
+            scales = layer_scales_of(win)
             case = {
                 "keys": list(keys), "flat": list(fm),
-                "recipe": recipe_hash(layers, fm, off, keys),
+                "recipe": recipe_hash(layers, fm, off, keys, scales),
                 "frames": {},
                 # 这个组合用到了哪些磁盘文件（录制时换成文件编号存进总表，见 do_record）
                 "_inputs": sorted(source_files(layers)),
             }
             # 两种对齐模式都录：画布对齐（M34，默认）和并集 bbox
             for mode, align in (("canvas", True), ("bbox", False)):
-                frames = render(layers, fm, off, align)
+                frames = render(layers, fm, off, align, scales)
                 case["frames"][mode] = [img_hash(img) + ":" + label for img, label in frames]
             cases[f"{tid}|{d}|{a}"] = case
             done += 1

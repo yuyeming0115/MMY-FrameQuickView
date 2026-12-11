@@ -12,6 +12,7 @@ from PySide6.QtCore import QThread, Signal
 from ..core.compose import ComposeContext, LayerStack, LookConfig
 from ..core.export import ExportOptions, export_frames
 from ..core.export.batch import run_batch, run_dirs_strips
+from ..core.export.layer_scatter import run_layer_scatter
 from ..core.export.multi import MultiTarget, run_multi
 from ..core.render import SequenceRender
 
@@ -33,6 +34,7 @@ class ExportWorker(QThread):
             # ② 渲染：和预览走同一份代码（core/render.py）
             job = SequenceRender(self._stack.layers, flat_mask=self._stack.flat_mask,
                                  fx_offsets=self._stack.fx_offsets,
+                                 layer_scales=self._stack.layer_scales,
                                  canvas_align=self._canvas_align)
             frames = [img for _i, img, _label in
                       job.frames(should_stop=self.isInterruptionRequested)]
@@ -85,6 +87,36 @@ class BatchExportWorker(QThread):
                     progress=report_progress,
                     should_stop=self.isInterruptionRequested,   # 点了「取消」或关窗时，在下一项开始前停下
                 )
+            self.report_ready.emit(report)
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class LayerScatterWorker(QThread):
+    """按层导出散帧（M49）：每个部件一套 `{资源名}/{方向}/{动作}/{原帧号}.png`。
+
+    循环在 core/export/layer_scatter.py 的 run_layer_scatter 里（不依赖 Qt）。
+    信号和 BatchExportWorker 完全一样，所以主窗口的进度条 / 完成报告可以直接复用。
+    """
+    progress = Signal(int, int, str)     # (已完成, 总数, 正在处理的名称)
+    report_ready = Signal(object)        # 导出结束（含用户中途取消）：BatchReport
+    failed = Signal(str)                 # 没跑起来就出错了
+
+    def __init__(self, parts: list, out_dir: Path, tpl, scales: dict, parent=None):
+        super().__init__(parent)
+        self._parts = parts
+        self._out_dir = Path(out_dir)
+        self._tpl = tpl
+        # 缩放比例在主线程预读好：后台线程不能读 QSettings
+        self._scales = dict(scales)
+
+    def run(self) -> None:
+        try:
+            report = run_layer_scatter(
+                self._parts, self._out_dir, tpl=self._tpl,
+                scale_of=lambda k: self._scales.get(k, 1.0),
+                progress=lambda done, total, label: self.progress.emit(done, total, label),
+                should_stop=self.isInterruptionRequested)
             self.report_ready.emit(report)
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")

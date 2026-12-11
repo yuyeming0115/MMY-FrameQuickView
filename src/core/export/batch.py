@@ -131,7 +131,7 @@ def _render(stack: "compose.LayerStack", canvas_align: bool,
             should_stop: Callable[[], bool] | None) -> list[Image.Image]:
     """把一个叠层配方渲染成一串帧（和预览同一份代码：core/render.py）。"""
     job = SequenceRender(stack.layers, flat_mask=stack.flat_mask, fx_offsets=stack.fx_offsets,
-                         canvas_align=canvas_align)
+                         layer_scales=stack.layer_scales, canvas_align=canvas_align)
     return [img for _i, img, _label in job.frames(should_stop)]
 
 
@@ -315,7 +315,7 @@ def _frame_at(target, direction: str, action: str, frame_index: int, look, ctx, 
     if max((len(layer) for layer in stack.layers), default=0) == 0:
         return None, "没有帧"
     job = SequenceRender(stack.layers, flat_mask=stack.flat_mask, fx_offsets=stack.fx_offsets,
-                         canvas_align=canvas_align)
+                         layer_scales=stack.layer_scales, canvas_align=canvas_align)
     if job.total <= 0:
         return None, "没有可用的帧文件"
     if frame_index >= job.total:

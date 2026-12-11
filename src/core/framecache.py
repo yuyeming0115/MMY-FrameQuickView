@@ -10,8 +10,8 @@
    微调后 `_on_fx_offset_changed` 会重新 `show_sequence`），都要把整条序列重新
    解码 + 合成一遍。
 
-缓存键 = (各层帧文件路径, flat_mask, fx_offsets, canvas_align) —— 这四项唯一决定
-渲染结果（见 core/render.py 的 SequenceRender），所以键相同即可安全复用。
+缓存键 = (各层帧文件路径, flat_mask, fx_offsets, canvas_align, layer_scales) —— 这五项
+唯一决定渲染结果（见 core/render.py 的 SequenceRender），所以键相同即可安全复用。
 
 只服务于预览，**导出路径不经过这里**（导出要渲染几十个组合上千帧，全缓存会撑爆内存）。
 
@@ -52,17 +52,19 @@ def _path_key(p) -> tuple:
     return ("file", str(p))
 
 
-def make_key(layers, flat_mask, fx_offsets, canvas_align: bool) -> tuple:
-    """按「决定渲染结果的四项」生成缓存键。
+def make_key(layers, flat_mask, fx_offsets, canvas_align: bool,
+             layer_scales: dict | None = None) -> tuple:
+    """按「决定渲染结果的五项」生成缓存键。
 
-    layers 的顺序即层序（layers[0] 最底），不能排序；fx_offsets 按层下标取，
-    所以也要保序。
+    layers 的顺序即层序（layers[0] 最底），不能排序；fx_offsets / layer_scales
+    按层下标取，所以也要保序。
     """
     return (
         tuple(tuple(_path_key(p) for p in layer) for layer in layers),
         tuple(bool(f) for f in (flat_mask or [])),
         tuple(sorted((int(k), tuple(v)) for k, v in (fx_offsets or {}).items())),
         bool(canvas_align),
+        tuple(sorted((int(k), float(v)) for k, v in (layer_scales or {}).items())),
     )
 
 

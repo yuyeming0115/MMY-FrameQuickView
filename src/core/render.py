@@ -82,6 +82,8 @@ class SequenceRender:
         fx_offsets   特效层的手动微调偏移 {层下标: (dx, dy)}
         canvas_align 是否「固定画布对齐」（M34）：True = 按原始渲染画布摆放，角色位置不随内容漂移；
                      False = 按全部层的内容并集裁剪（画面更紧凑）
+        layer_scales 层缩放（M48）：{层下标: 缩放系数}，轴心 = 该层原始画布中心，
+                     缩放后轴心原地不动；只对非特效层生效，缺省 = 不缩放
         should_stop  可选，「要不要停下」的函数。预计算阶段（_prepare）也会检查它，
                      这样预览切换到别的资源时旧任务能立刻收手，不必跑完整批解码。
 
@@ -99,6 +101,7 @@ class SequenceRender:
         flat_mask: list[bool] | None = None,
         fx_offsets: dict[int, tuple[int, int]] | None = None,
         canvas_align: bool = False,
+        layer_scales: dict[int, float] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ):
         self._layers = layers
@@ -106,6 +109,7 @@ class SequenceRender:
         self._flat_mask = flat_mask
         self._fx_offsets = fx_offsets
         self._canvas_align = canvas_align
+        self._layer_scales = layer_scales or {}
         self._should_stop = should_stop
         self._saw_content = False     # frames() 中是否见过有内容的合成帧
         self.total = 0
@@ -199,6 +203,23 @@ class SequenceRender:
             # 画布 bbox = **全部层**并集（从缓存算，无额外 IO）→ 特效不被裁切
             bbox = union_bbox([bbox_cache[p] for p in all_paths]) or (0, 0, 1, 1)
 
+            # M48：被缩放的层会朝轴心（该层原始画布中心）收缩，轴心可能落在内容并集之外，
+            # 那样缩小后的层会被窗口切掉一截。把轴心并进窗口，保证缩小后的内容完整显示。
+            # （画布对齐模式不需要：窗口本来就是整张画布，轴心一定在里面。）
+            if self._layer_scales:
+                extra = [bbox]
+                for j, layer in enumerate(self._layers):
+                    if j not in self._layer_scales or _is_flat(j):
+                        continue
+                    for p in layer:
+                        if not p or not _is_valid_frame(p):
+                            continue
+                        cw, ch = _safe_frame_size(p)
+                        if (cw, ch) == (0, 0):
+                            continue
+                        extra.append((cw // 2, ch // 2, cw // 2 + 1, ch // 2 + 1))
+                bbox = union_bbox(extra) or bbox
+
             # ---- 跨帧统一锚点（防角色左右晃动）----
             # 普通层组中心，用**所有帧**的并集算一次，所有帧共用同一 shift。
             # 若逐帧计算，角色动画每帧轮廓不同会导致整体位移抖动。
@@ -267,7 +288,7 @@ class SequenceRender:
             img = composite_layers(
                 per, self._bbox, self._flat_mask, self._fx_offsets,
                 anchor=self._anchor, bbox_cache=self._bbox_cache, layer_union=self._layer_union,
-                full_canvas=self._canvas_align,
+                full_canvas=self._canvas_align, layer_scales=self._layer_scales,
             )
             # M36：累计「有没有见过有内容的帧」→ all_blank（见属性说明）
             if not self._saw_content and img.getchannel("A").getbbox() is not None:
@@ -291,9 +312,11 @@ def render_frames(
     flat_mask: list[bool] | None = None,
     fx_offsets: dict[int, tuple[int, int]] | None = None,
     canvas_align: bool = False,
+    layer_scales: dict[int, float] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> Iterator[tuple[Image.Image, str]]:
     """简便写法：只要 (合成图, 帧号标签)，不关心总帧数和空帧标记时用这个。"""
-    job = SequenceRender(layers, labels, flat_mask, fx_offsets, canvas_align)
+    job = SequenceRender(layers, labels, flat_mask, fx_offsets, canvas_align,
+                         layer_scales, should_stop)
     for _i, img, label in job.frames(should_stop):
         yield img, label

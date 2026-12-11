@@ -72,12 +72,16 @@ class LookConfig:
     hidden_parts：显示层里被关掉的部件 key（和 toggle_key() 的结果对应）
     fx_offset_of：查某个特效的手动微调偏移的函数，(资源名) → (dx, dy)
         用函数而不是字典：偏移存在 QSettings 里，用到哪个才读哪个，和原来的行为一致
+    layer_scale_of：查某一层的缩放系数的函数，(层 key) → float（M48）
+        默认 1.0 = 不缩放。轴心 = 该层原始画布中心，缩放后轴心原地不动。
+        只对非特效层生效（特效层按层并集居中，没有画布语义）。
     """
     dressed_look: dict = field(default_factory=dict)
     wing: str = ""
     fx: str = ""
     hidden_parts: set = field(default_factory=set)
     fx_offset_of: Callable[[str], tuple] = lambda _key: (0, 0)
+    layer_scale_of: Callable[[str], float] = lambda _key: 1.0
 
 
 @dataclass
@@ -88,9 +92,15 @@ class LayerStack:
     fx_offsets: dict = field(default_factory=dict)      # {层下标: (dx, dy)}，只有特效层有
     part_keys: list = field(default_factory=list)       # 每层的名字，和 layers 严格同序
     fx_layer_indices: set = field(default_factory=set)  # 可以 Ctrl+方向键微调的层（不含穿戴翅膀，M28）
+    layer_scales: dict = field(default_factory=dict)    # M48：{层下标: 缩放系数}，只记 != 1.0 的非特效层
+    scale_keys: list = field(default_factory=list)      # M48：每层的缩放 key（资源名），和 layers 严格同序
 
     def as_tuple(self) -> tuple:
-        """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。"""
+        """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。
+
+        ⚠ 刻意保持 4 元组：app.py / golden_frames.py / 多个测试都在解包它。
+        缩放走 layer_scales 字段，不进这个元组。
+        """
         return self.layers, self.flat_mask, self.fx_offsets, self.part_keys
 
 
@@ -263,8 +273,39 @@ def dressed_look_parts(grp: "IdGroup", display: list, look: LookConfig, ctx: Com
     return out
 
 
+def scalable_parts(grp: "IdGroup", look: LookConfig, ctx: ComposeContext) -> list:
+    """M49：整组缩放 / 按层导出要覆盖的部件（返回 PartData 列表，按资源名去重）。
+
+    范围 = 本组 + 跨ID形象组合（display_parts）+ 穿戴时装/头发/武器（dressed_look_parts）
+    + 穿戴的翅膀（look.wing）。主角的不同 ID、坐骑的前后层与影子、伙伴怪物都在一起。
+
+    两个刻意的取舍：
+    - **不看 look.hidden_parts**：build_stack 会跳过被关停的层，但缩放是「资源本身的属性」，
+      关停只是预览开关——关掉的影子也该跟着缩。
+    - **排除特效层（is_flat）**：特效按层并集居中，没有画布语义，不参与缩放。
+
+    与 build_stack 的差别：build_stack 只在某个 (方向,动作) 下取帧，这里不涉及方向动作，
+    所以不需要「帧缺失时退回第一个可用组合」那套逻辑。
+    """
+    if grp is None:
+        return []
+    display = display_parts(grp, ctx)
+    out = list(display) + dressed_look_parts(grp, display, look, ctx)
+    wing = ctx.wing_by_key.get(look.wing) if look.wing else None
+    if wing is not None and not any(q.name == wing.name for q in grp.parts):
+        out.append(wing)
+    seen: set = set()
+    res: list = []
+    for p in out:
+        if p.is_flat or p.name in seen:
+            continue
+        seen.add(p.name)
+        res.append(p)
+    return res
+
+
 def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
-    """M38：穿戴形象组部件的排序条目 `(排序键, 帧列表, 是否特效层, 层名)`。
+    """M38：穿戴形象组部件的排序条目 `(排序键, 帧列表, 是否特效层, 层名, 缩放 key)`。
 
     ⚠ 是否特效层必须为 False（普通层语义）：这些部件与主体出自**同一张渲染
     画布**（如 875×875），按原始画布坐标叠加才与手上位置对齐。若走特效层
@@ -279,7 +320,7 @@ def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
         if ad is None or not ad.frames:
             continue
         rank = (0, ctx.tpl.layer_rank(p.part)) if ctx.tpl is not None else (0, 0)
-        out.append((rank, ad.frames, False, p.name))
+        out.append((rank, ad.frames, False, p.name, p.name))
     return out
 
 
@@ -318,9 +359,29 @@ def _append_dressed_part(stack: LayerStack, grp, dress_key: str, by_key: dict,
     stack.layers.append(ad.frames)
     stack.flat_mask.append(p.is_flat)
     stack.part_keys.append(p.name)
+    stack.scale_keys.append(p.name)
     if p.is_flat:
         stack.fx_offsets[idx] = look.fx_offset_of(p.name)
     return idx
+
+
+def _fill_layer_scales(stack: LayerStack, look: LookConfig) -> None:
+    """M48：给各层填缩放系数（只记 != 1.0 的非特效层）。
+
+    缩放 key 一律用**资源名（PartData.name，如 50302401_shadow）**，不用 part_keys
+    里的 toggle_key（如 shadow / shadow·50302401）。原因：缩放是「资源本身的属性」，
+    在组视图和单部件视图里都必须生效；而 toggle_key 只在组视图里有意义，
+    单部件视图的 part_keys 是资源名——用 toggle_key 会导致「组视图里设了 70%，
+    切到单部件视图就不生效」（反之亦然）。
+
+    特效层不参与：它按层并集居中，没有画布语义。
+    """
+    for idx, key in enumerate(stack.scale_keys):
+        if idx < len(stack.flat_mask) and stack.flat_mask[idx]:
+            continue
+        s = look.layer_scale_of(key)
+        if s != 1.0:
+            stack.layer_scales[idx] = s
 
 
 # =====================================================================
@@ -344,10 +405,12 @@ def build_stack(target, direction: str, action: str,
             stack.layers = [ad.frames]
             stack.flat_mask = [part.is_flat]
             stack.part_keys = [part.name]
+            stack.scale_keys = [part.name]
             if part.is_flat:
                 stack.fx_offsets = {0: look.fx_offset_of(part.name)}
         # M28：单部件视图下，特效自身就是可微调层
         stack.fx_layer_indices = {0} if part.is_flat else set()
+        _fill_layer_scales(stack, look)
         return stack
 
     # ---------------- 组视图 ----------------
@@ -371,14 +434,15 @@ def build_stack(target, direction: str, action: str,
             rank = (1, len(tpl.layer_order))  # 组内特效排在所有普通部件之上
         else:
             rank = (0, tpl.layer_rank(p.part))
-        entries.append((rank, ad.frames if ad else [], p.is_flat, key))
+        entries.append((rank, ad.frames if ad else [], p.is_flat, key, p.name))
     entries.extend(_dressed_look_entries(grp, display, direction, action, look, ctx))
     entries.sort(key=lambda e: e[0])          # 稳定排序：同一排序键保持原先后顺序
 
-    for idx, (_rank, frames, is_flat, key) in enumerate(entries):
+    for idx, (_rank, frames, is_flat, key, scale_key) in enumerate(entries):
         stack.layers.append(frames)
         stack.flat_mask.append(is_flat)
         stack.part_keys.append(key)
+        stack.scale_keys.append(scale_key)
         if is_flat:
             stack.fx_offsets[idx] = look.fx_offset_of(key)
     # M28：记录「真正的特效层」下标（组内 flat 部件）——穿戴的翅膀虽也是
@@ -389,4 +453,5 @@ def build_stack(target, direction: str, action: str,
     idx = _append_dressed_part(stack, grp, look.fx, ctx.fx_by_key, direction, action, look)
     if idx is not None:
         stack.fx_layer_indices.add(idx)       # 穿戴的特效可微调
+    _fill_layer_scales(stack, look)           # M48：层缩放（part_keys 已全部定稿）
     return stack
