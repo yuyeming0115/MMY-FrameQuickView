@@ -46,8 +46,8 @@ try:
     assert g.display_name == "501521005_女主2_女侠客(双刀)", g.display_name
     assert g.res_id == "501521005", "主 ID 应取 body 部件"
     assert g.character_type == "protagonist", g.character_type
-    assert [p.part for p in g.parts] == ["shadow", "shadow", "body", "hair", "weapon"], \
-        f"层序应按 layer_order（双 shadow 最底）: {[p.part for p in g.parts]}"
+    assert [p.part for p in g.parts] == ["shadow", "shadow", "weapon", "body", "hair"], \
+        f"层序应按 layer_order（双 shadow 最底、武器在身体/头发下）: {[p.part for p in g.parts]}"
     assert len({p.res_id for p in g.parts}) == 3, "跨 3 个 ID"
     print(f"[1] OK 套装合并: {g.display_name} 5件3ID type={g.effective_type}")
 

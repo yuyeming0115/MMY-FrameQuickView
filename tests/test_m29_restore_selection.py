@@ -81,7 +81,9 @@ def main():
     S().sync()
     w3 = MainWindow()
     w3._on_folder_dropped(tmp)
-    assert w3._part is not None and w3._part.name.endswith("_weapon"), "应恢复到 weapon"
+    want_name = Path(child1.data(0, Qt.UserRole)).name
+    assert w3._part is not None and w3._part.name == want_name, \
+        f"应恢复到第二项 {want_name}，实际 {getattr(w3._part, 'name', None)}"
     assert click_action(w3, "skill") == ("SE", "skill"), "恢复第二项后点 skill 应生效"
     print("[3] OK 重启恢复第二项：按钮直接可用")
 

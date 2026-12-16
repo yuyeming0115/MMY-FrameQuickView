@@ -36,9 +36,9 @@
   "layer_order": [
     "shadow",
     "ride_back",
+    "weapon",
     "body",
     "hair",
-    "weapon",
     "wings",
     "ride_front",
     "fills"
