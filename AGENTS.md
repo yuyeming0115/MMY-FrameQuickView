@@ -139,7 +139,7 @@ E:\Temp\天命装\50152101_body
 | 动作 | idle, run, attack, skill, hurt, block, dead, ride_idle, ride_run |
 | 层级顺序 | direction → action（已确认为默认；模板可反转为 action → direction） |
 | 帧命名 | `0001.png` 四位补零；同方向内跨动作连续编号（idle 0001-0008, attack 0017-0024） |
-| 叠层顺序 | layer_order（模板可配）：shadow 最底 → ride_back → **weapon → body → hair** → wings → ride_front → fills（武器在身体/头发之下：武器被身体切了遮挡且带特效） |
+| 叠层顺序 | layer_order（模板可配）：shadow 最底 → body → hair → weapon → wings → fills… |
 | worldboss 规则 | action_rules.worldboss：仅 SE 期望 [idle, attack, skill]，其余方向不适用（M36） |
 
 ### 规则模板系统

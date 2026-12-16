@@ -128,7 +128,7 @@ def main():
             _settle(app, win)
             tog = win.anim_view._toggles
             display = win._display_parts(win._group)
-            assert [p.part for p in display] == ["shadow", "shadow", "weapon", "body", "hair"], \
+            assert [p.part for p in display] == ["shadow", "shadow", "body", "hair", "weapon"], \
                 f"职业装应 M37 自动 5 层组合: {[p.part for p in display]}"
             assert not tog._weapon_combo.isVisible(), "已有武器 → 穿戴武器下拉应隐藏"
             print("  ✓ 501221002 自动 5 层组合")
@@ -139,8 +139,8 @@ def main():
             layers, fm, _off, keys = win._layers_for_current()
             assert len(layers) == 5, f"天命·男「斧」时装应自动配斧 5 层: {len(layers)} / {keys}"
             assert "501031002_weapon" in keys and "501031002_shadow" in keys, f"应配 501031002 斧头: {keys}"
-            assert keys.index("501031002_shadow") < keys.index("501031002_weapon") < keys.index("body") < keys.index("hair"), \
-                f"自动穿戴斧头影子应在最底、斧头在身体/头发之下: {keys}"
+            assert keys.index("501031002_shadow") < keys.index("body") < keys.index("hair") < keys.index("501031002_weapon"), \
+                f"自动穿戴斧头影子应在最底、斧头在身体/头发之上: {keys}"
             assert fm == [False] * 5, f"自动穿戴层应全部 flat=False: {fm}"
             assert tog._weapon_combo.isVisible(), "穿戴武器下拉应保持可见以便切换"
             assert tog._weapon_combo.currentData() == "501031002", \

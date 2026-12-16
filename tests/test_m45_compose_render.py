@@ -83,8 +83,8 @@ try:
 
     stack = compose.build_stack(grp, "E", "idle", compose.LookConfig(), ctx)
     parts = [k.split("·")[0] for k in stack.part_keys]
-    assert parts == ["shadow", "shadow", "weapon", "body", "hair", "50105101"], \
-        f"层序应为 影子×2 → 武器 → 身体 → 头发 → 特效: {stack.part_keys}"
+    assert parts == ["shadow", "shadow", "body", "hair", "weapon", "50105101"], \
+        f"层序应为 影子×2 → 身体 → 头发 → 武器 → 特效: {stack.part_keys}"
     assert stack.flat_mask == [False] * 5 + [True], f"只有最后一层是特效层: {stack.flat_mask}"
     assert stack.fx_layer_indices == {5}, f"只有特效层可微调: {stack.fx_layer_indices}"
     assert all(len(layer) == 8 for layer in stack.layers[:5]) and len(stack.layers[5]) == 5
@@ -121,8 +121,8 @@ try:
     worn = compose.build_stack(body_grp, "E", "idle", look, ctx2)
     keys = worn.part_keys
     assert len(keys) == 4 and "501031001_weapon" in keys and "501031001_shadow" in keys, keys
-    assert keys.index("501031001_shadow") < keys.index("501031001_weapon") < keys.index("body"), \
-        f"穿戴武器：影子最底、武器在身体之下: {keys}"
+    assert keys.index("501031001_shadow") < keys.index("body") < keys.index("501031001_weapon"), \
+        f"穿戴武器：影子最底、武器在身体之上: {keys}"
     assert worn.flat_mask == [False] * 4, "穿戴层必须是普通层（flat=False），否则武器会脱手"
     # 明确脱下（""）→ 不叠
     off = compose.build_stack(body_grp, "E", "idle",

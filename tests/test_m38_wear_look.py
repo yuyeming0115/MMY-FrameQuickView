@@ -108,8 +108,8 @@ def main():
             layers, fm, _off, keys = win._layers_for_current()
             assert len(layers) == 5, f"穿戴后应 5 层（3 显示 + 武器+影子）: {len(layers)}"
             assert "501031001_weapon" in keys and "501031001_shadow" in keys, f"part_keys: {keys}"
-            assert keys.index("501031001_shadow") < keys.index("501031001_weapon") < keys.index("body") < keys.index("hair"), \
-                f"穿戴武器影子应在最底、武器在身体/头发之下: {keys}"
+            assert keys.index("501031001_shadow") < keys.index("body") < keys.index("hair") < keys.index("501031001_weapon"), \
+                f"穿戴武器影子应在最底、武器在身体/头发之上: {keys}"
             # 穿戴层必须是普通层语义（flat=False）：部件与主体同画布渲染，按原始
             # 坐标叠加才与手上位置对齐；特效层语义（居中）会把武器挪离手（实测 bug）
             assert fm == [False] * 5, f"穿戴层应全部 flat=False: {fm}"
@@ -127,8 +127,8 @@ def main():
             _settle(app, win)
             layers, _fm3, _off3, keys3 = win._layers_for_current()
             assert len(layers) == 4, f"穿戴时装后应 4 层（武器+影子+身体+影子）: {len(layers)}"
-            assert keys3.index("501112101_shadow") < keys3.index("weapon") < keys3.index("501112101_body"), \
-                f"反向穿戴时装应保持 影子<武器<身体: {keys3}"
+            assert keys3.index("501112101_shadow") < keys3.index("501112101_body") < keys3.index("weapon"), \
+                f"反向穿戴时装应保持 影子<身体<武器: {keys3}"
             print("  ✓ 反向穿戴时装生效")
 
             print("== 4. 切回时装组：穿戴记忆恢复；脱下还原 ==")
