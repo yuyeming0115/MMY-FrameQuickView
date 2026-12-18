@@ -664,7 +664,7 @@ class GridView(QFrame):
         # 可用宽高（预留滚动条宽度，避免算出滚动后溢出导致再加滚动条的抖动）
         avail_w = self._scroll.viewport().width() - 2 * margin
         avail_h = self._scroll.viewport().height() - 2 * margin
-        if avail_w < 100 or avail_h < 100:
+        if avail_w <= 0 or avail_h <= 0:
             return
 
         # 原图宽高比（所有帧并集 bbox 后尺寸应一致，取 max 兜底）

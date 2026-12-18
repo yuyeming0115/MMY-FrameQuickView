@@ -143,8 +143,15 @@ def display_parts(grp: "IdGroup", ctx: ComposeContext) -> list:
     其他组（如 天命·男〔剑〕时装/发/武器）→ 跨 ID 组合出整装预览；
     按 layer_order 排序（影子最底 → body → hair → weapon）。
     特效/世界BOSS变体/套装组不参与；无匹配表或前缀无命中时退化为本组部件。
+
+    M53：进阶/等级组（lv1/lv2/lv3）只在同等级组之间组合，并借用基础装（level="")
+    的影子层（进阶资源只有身体/头发/武器渲染，影子沿用基础装）；只有整装图
+    （part=None，如仅剩 `501121001_lv1`）的等级组不参与跨 ID 组合，直接显示整装。
     """
     core = render_parts(grp)
+    level = getattr(grp, "level", "")
+    if level and any(p.part is None for p in core):
+        return core
     split = look_split(grp, ctx)
     if split is None:
         return core
@@ -153,9 +160,22 @@ def display_parts(grp: "IdGroup", ctx: ComposeContext) -> list:
     for g in ctx.groups:
         if g is grp or g.is_outfit or g.is_variant or g.is_flat:
             continue
+        if getattr(g, "level", "") != level:
+            continue
         s = look_split(g, ctx)
         if s is not None and s[0] == look_key:
-            out.extend(render_parts(g))
+            for p in render_parts(g):
+                if not any(q.name == p.name for q in out):
+                    out.append(p)
+    if level:
+        for g in ctx.groups:
+            if g.is_outfit or g.is_variant or g.is_flat or getattr(g, "level", ""):
+                continue
+            s = look_split(g, ctx)
+            if s is not None and s[0] == look_key:
+                for p in render_parts(g):
+                    if p.part == "shadow" and not any(q.name == p.name for q in out):
+                        out.append(p)
     if len(out) == len(core):
         return core
     if ctx.tpl is not None:
@@ -205,13 +225,17 @@ def look_group_label(grp: "IdGroup", ctx: ComposeContext) -> str:
 
 def look_library(slot: str, ctx: ComposeContext) -> list:
     """M38：可穿戴的形象组列表 [(组key, 显示名)]——拥有该部位的常规组。"""
+    from .scanner import level_label
     out: list = []
     for g in ctx.groups:
         if g.is_outfit or g.is_variant or g.is_flat:
             continue
         if not any(p.part == slot for p in g.parts):
             continue
-        out.append((g.key, look_group_label(g, ctx)))
+        label = look_group_label(g, ctx)
+        if getattr(g, "level", ""):
+            label = f"{label}（{level_label(g.level)}）"
+        out.append((g.key, label))
     return out
 
 

@@ -83,7 +83,7 @@ def main():
         assert _looks_like_part_folder(shenlong, TPL) is True, "503026_神龙 应被识别为部件文件夹"
         assert _looks_like_part_folder(heilogwang, TPL) is False, "504004_黑龙王 不应被识别"
         parsed = _parse_folder_or_struct(shenlong, TPL)
-        assert parsed == ("503026", None), f"结构兜底应返回 ('503026', None)，实际 {parsed}"
+        assert parsed == ("503026", None, ""), f"结构兜底应返回 ('503026', None, '')，实际 {parsed}"
         print("  ✓ 结构检测函数行为正确")
 
         print("\nALL M15 PASS")
