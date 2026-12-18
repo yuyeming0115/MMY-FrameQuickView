@@ -25,12 +25,14 @@ import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal, QPointF, QRectF, QSize
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (QBrush, QColor, QImage, QPainter, QPainterPath, QPen,
+                           QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
     QAbstractScrollArea, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
+from . import stage_decor
 from .hover_scroll import enable_hover_scroll
 from .worker import DecodeWorker
 
@@ -111,6 +113,14 @@ class _AnimCanvas(QLabel):
         self._drag_last_dir: str | None = None
         self.setMouseTracking(False)           # 由 _on_overlay_enabled_changed 按需开启
 
+        # M50：舞台装饰（场景背景 + 四周遮罩 + 阵图），画在角色帧下面，纯预览。
+        # 状态见 stage_decor.DEFAULT_STATE；pixmap 只在 token 变了才重新加载。
+        self._stage: dict = dict(stage_decor.DEFAULT_STATE)
+        self._scene_token: str = ""
+        self._scene_pm: QPixmap | None = None
+        self._array_token: str = ""
+        self._array_pm: QPixmap | None = None
+
     # ---------------- 配置 API ----------------
     def set_checker(self, enabled: bool) -> None:
         self._checker = enabled
@@ -146,6 +156,27 @@ class _AnimCanvas(QLabel):
     def set_frame(self, pix: QPixmap | None) -> None:
         self._pixmap = pix
         self._update_cursor()
+        self.update()
+
+    # ---------------- M50：舞台装饰（场景背景 + 遮罩 + 阵图）----------------
+    def set_stage_decor(self, state: dict) -> None:
+        """M50：设置舞台装饰状态（键见 `stage_decor.DEFAULT_STATE`）。
+
+        允许只传部分键（缺的用默认值补上）。
+        背景/阵图的 pixmap 只在 token 变了才重新加载（12fps 重绘不重复读盘）；
+        文件不存在 → 当作没图，不报错。
+        """
+        st = dict(stage_decor.DEFAULT_STATE)
+        st.update(state or {})
+        self._stage = st
+        scene_tok = str(st.get("scene") or "")
+        if scene_tok != self._scene_token:
+            self._scene_token = scene_tok
+            self._scene_pm = stage_decor.load_pixmap(scene_tok)
+        array_tok = str(st.get("array") or "")
+        if array_tok != self._array_token:
+            self._array_token = array_tok
+            self._array_pm = stage_decor.load_pixmap(array_tok)
         self.update()
 
     # ---------------- M44.2c：缩放 ----------------
@@ -416,6 +447,70 @@ class _AnimCanvas(QLabel):
             return
         super().mouseDoubleClickEvent(event)
 
+    # ---------------- M50：舞台装饰绘制 ----------------
+    def _paint_stage_decor(self, painter: QPainter) -> None:
+        """M50：场景背景 → 四周变暗遮罩 → 阵图（都在角色帧下面；角色保持清晰）。"""
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        st = self._stage
+        if st.get("scene_on") and self._scene_pm is not None and not self._scene_pm.isNull():
+            self._draw_cover(painter, self._scene_pm, w, h)
+            self._draw_vignette(painter, w, h, st.get("vignette", 0))
+        if st.get("array_on") and self._array_pm is not None and not self._array_pm.isNull():
+            self._draw_array(painter, self._array_pm, w, h, st)
+
+    @staticmethod
+    def _draw_cover(painter: QPainter, pm: QPixmap, w: int, h: int) -> None:
+        """场景图等比放大铺满整块画布（cover），居中裁掉多余部分（不拉伸变形）。"""
+        iw, ih = pm.width(), pm.height()
+        if iw <= 0 or ih <= 0:
+            return
+        scale = max(w / iw, h / ih)
+        sw, sh = w / scale, h / scale
+        sx, sy = (iw - sw) / 2.0, (ih - sh) / 2.0
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.drawPixmap(QRectF(0, 0, w, h), pm, QRectF(sx, sy, sw, sh))
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
+
+    @staticmethod
+    def _draw_vignette(painter: QPainter, w: int, h: int, strength) -> None:
+        """四周变暗遮罩：椭圆径向渐变，中心透明、边缘变黑；strength 0–100 调最深处 alpha。"""
+        try:
+            s = max(0, min(100, int(strength)))
+        except (TypeError, ValueError):
+            s = 0
+        if s <= 0:
+            return
+        g = QRadialGradient(QPointF(0.5, 0.5), 0.75)
+        g.setCoordinateMode(QRadialGradient.ObjectBoundingMode)
+        g.setColorAt(0.0, QColor(0, 0, 0, 0))
+        g.setColorAt(0.45, QColor(0, 0, 0, 0))
+        g.setColorAt(1.0, QColor(0, 0, 0, round(255 * s / 100)))
+        painter.fillRect(QRectF(0, 0, w, h), QBrush(g))
+
+    @staticmethod
+    def _draw_array(painter: QPainter, pm: QPixmap, w: int, h: int, st: dict) -> None:
+        """阵图：居中，按原像素 × 缩放%，可调透明度与混合模式（M50）。"""
+        try:
+            sc = max(0.01, int(st.get("array_scale", 100)) / 100.0)
+            op = max(0, min(100, int(st.get("array_opacity", 100)))) / 100.0
+        except (TypeError, ValueError):
+            sc, op = 1.0, 1.0
+        if op <= 0:
+            return
+        aw, ah = pm.width() * sc, pm.height() * sc
+        x, y = (w - aw) / 2.0, (h - ah) / 2.0
+        mode = stage_decor.BLEND_MODE_BY_KEY.get(
+            str(st.get("array_blend") or "normal"), QPainter.CompositionMode_SourceOver)
+        painter.save()
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.setOpacity(op)
+        if mode != QPainter.CompositionMode_SourceOver:
+            painter.setCompositionMode(mode)
+        painter.drawPixmap(QRectF(x, y, aw, ah), pm, QRectF(pm.rect()))
+        painter.restore()
+
     # ---------------- 绘制 ----------------
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -429,6 +524,9 @@ class _AnimCanvas(QLabel):
                 for x in range(0, w, self._cell):
                     brush = QBrush(c1 if ((x // self._cell) + (y // self._cell)) % 2 == 0 else c2)
                     painter.fillRect(x, y, self._cell, self._cell, brush)
+
+        # M50：场景背景 → 四周遮罩 → 阵图，画在角色帧下面（纯预览，不影响导出）
+        self._paint_stage_decor(painter)
 
         if self._pixmap is not None:
             s = self._scale()
@@ -1136,6 +1234,10 @@ class AnimView(QFrame):
     def set_dir_overlay_enabled(self, enabled: bool) -> None:
         """「显向」toggle：开 = 画布响应 hover/拖拽方向热区；关 = 画布完全透明。"""
         self._canvas.set_dir_overlay_enabled(enabled)
+
+    def set_stage_decor(self, state: dict) -> None:
+        """M50：舞台装饰（场景背景 / 四周遮罩 / 阵图）状态，转发给画布。"""
+        self._canvas.set_stage_decor(state)
 
     def set_available_dirs(self, dirs: set[str]) -> None:
         """同步模板 directions：限制 overlay 只响应这些方向。"""
