@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from .core.blankcheck import blank_sequences
 from .core import compose      # M45：叠层配方（叠哪些层、穿戴什么）
+from .core import rarity       # M51：角色卡面品质（橙卡 / 红卡）默认名单 + 覆写
 from .core.export import default_output_dir, is_inside, safe_name   # M45：动画导出
 from .core.export.batch import plan_combos, planned_dirs_paths, planned_paths   # M45：批量导出计划
 from .core.export.multi import (MultiTarget, count_outputs, planned_outputs,    # M46：批量导出多个角色
@@ -122,6 +123,8 @@ class MainWindow(QMainWindow):
         self._rescan_timer.setSingleShot(True)
         self._rescan_timer.timeout.connect(self._auto_rescan)
         self._settings = QSettings("MMY", "FrameQuickView")
+        # M51：角色卡面品质覆写（red/orange/normal；默认名单在 core/rarity.py）
+        self._rarity_overrides: dict[str, str] = self._load_rarity_overrides()
         self._auto_refresh = bool(self._settings.value("checks/auto_refresh", True, type=bool))
         self._last_folder: Path | None = None      # 最近一次拖入的目录
         self._last_map_file: Path | None = None    # 最近一次成功加载的匹配表
@@ -300,6 +303,9 @@ class MainWindow(QMainWindow):
         self.part_list.group_parts_of = self._group_scale_parts
         self.part_list.group_scale_requested.connect(self._on_group_scale_changed)
         self.part_list.layer_scatter_requested.connect(self._on_layer_scatter_requested)
+        # M51：卡面品质（红卡/橙卡）——组头徽章 + 品质 chips + 右键覆写
+        self.part_list.rarity_of = self._rarity_of
+        self.part_list.rarity_change_requested.connect(self._on_rarity_change_requested)
         splitter.addWidget(self.part_list)
 
         right = QWidget()
@@ -1411,6 +1417,43 @@ class MainWindow(QMainWindow):
         self._settings.setValue(group_key, wing_key)
         self._settings.endGroup()
         self._settings.sync()
+
+    # ---------------- M51：角色卡面品质（橙卡 / 红卡）覆写 ----------------
+    def _load_rarity_overrides(self) -> dict[str, str]:
+        """从 QSettings 读品质覆写 {res_id: "red"/"orange"/"normal"}。
+
+        只收合法值；坏值忽略（回退默认名单，不崩）。
+        """
+        out: dict[str, str] = {}
+        s = self._settings
+        s.beginGroup("rarity/overrides")
+        for k in s.childKeys():
+            v = str(s.value(k, "", type=str) or "").strip().lower()
+            if v in ("red", "orange", "normal"):
+                out[str(k)] = v
+        s.endGroup()
+        return out
+
+    def _rarity_of(self, res_id: str) -> str:
+        """M51：某角色当前生效的品质（覆写优先，否则默认名单）。"""
+        return rarity.resolve_rarity(res_id, self._rarity_overrides)
+
+    def _on_rarity_change_requested(self, res_id: str, rarity_val: str) -> None:
+        """M51：组头右键「设为红卡 / 橙卡 / 普通」→ 写覆写（与默认相同则删覆写）→ 重建左栏。"""
+        if not res_id:
+            return
+        val = rarity.override_value(res_id, rarity_val)
+        s = self._settings
+        if val is None:
+            self._rarity_overrides.pop(res_id, None)
+            s.remove(f"rarity/overrides/{res_id}")
+        else:
+            self._rarity_overrides[res_id] = val
+            s.setValue(f"rarity/overrides/{res_id}", val)
+        s.sync()
+        self.part_list.refresh_names()
+        lab = rarity.rarity_label(self._rarity_of(res_id)) or "普通"
+        self.statusBar().showMessage(f"🏷 卡面品质 [{res_id}] → {lab}", 3000)
 
     def _get_fx_offset(self, key: str) -> tuple[int, int]:
         """从 QSettings 读取某部件的特效偏移量，默认 (0,0)。"""
