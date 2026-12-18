@@ -202,6 +202,28 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
         if progress is not None:
             progress(done, total, label)
 
+    # 批量：同一角色所有动作（含叠层后的坐骑）共用同一个裁剪框 → 导出的 GIF 尺寸统一、
+    # 角色在各动作之间位置不跳（旧版导出规范）。只裁剪模式需要；只渲染一遍求并集，再导出。
+    if opts.crop_padding is not None and not showcase and len(items) > 1:
+        boxes: list[tuple[int, int, int, int]] = []
+        for d, a in items:
+            if should_stop is not None and should_stop():
+                rep.cancelled = True
+                return rep
+            try:
+                frames, _why = _frames_for(target, d, a, look, ctx, canvas_align, should_stop)
+            except Exception:
+                continue
+            if frames is None:
+                continue
+            b = content_bbox(frames)
+            if b is not None:
+                boxes.append(b)
+        if boxes:
+            opts = dataclasses.replace(opts, shared_bbox=(
+                min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes)))
+
     # ---------------- 展示合集：所有动作串成一个文件 ----------------
     if showcase:
         sc_path = showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat, multi_dir) if items else None

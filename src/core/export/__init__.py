@@ -37,6 +37,7 @@ class ExportOptions:
     alpha_threshold: int = 128          # GIF 透明模式：透明度低于它的像素算全透明
     dither: bool = False                # GIF 减色时是否抖动（像素风一般关掉更干净）
     crop_padding: int | None = 8        # 按内容裁剪后四周留白（像素）；None = 不裁剪（与预览一致）
+    shared_bbox: tuple | None = None    # 批量导出：同一角色所有动作共用的裁剪框（内容坐标，不含留白）
     scale: int = 1                      # 放大倍数 1 / 2 / 3（最近邻，像素边缘不糊）
     frame_labels: list[str] | None = None   # 每一帧的文字标签（和帧一一对应；展示合集标注动作名用）
     gap: int = 0                        # 横条图：帧与帧之间的空隙（像素）
@@ -100,7 +101,7 @@ def prepare_frames(frames: list[Image.Image], opts: ExportOptions) -> list[Image
     """按选项裁剪、放大，返回 RGBA 帧（背景在各格式的写入函数里处理）。"""
     frames = [f.convert("RGBA") for f in frames]
     if opts.crop_padding is not None:
-        box = content_bbox(frames)
+        box = opts.shared_bbox or content_bbox(frames)
         if box is None:
             raise ValueError("整串都是全透明的空帧（占位图），没有可导出的内容")
         p = max(0, int(opts.crop_padding))
