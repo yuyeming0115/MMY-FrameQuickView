@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ..core.export import ExportOptions, actual_fps, safe_name, with_ext
 from ..core.export.batch import dirs_path
 from ..core.export.label import LANGS, POSITIONS, action_label
+from ..core.export.naming import item_stem
 from .card_picker import CardPicker
 from .indicator_style import indicator_qss
 
@@ -664,13 +665,17 @@ class ExportDialog(QDialog):
         return Path(self.dir_edit.text().strip())
 
     def output_path(self) -> Path:
-        """完整输出文件路径 = 输出目录 / 资源名 / 方向_动作.扩展名"""
+        """完整输出文件路径 = 输出目录 / 资源名 / 中文名-ID-中文动作[-方向].扩展名"""
         opts = self.options()
         if opts.strip_mode == "dirs" and opts.fmt == "strip":
             return dirs_path(self.output_dir(), self._folder, self._action, opts.dirs_frame + 1, opts.ext)
-        # 有 combos 时「方向_动作」跟着下拉框走；没有就用传进来的固定路径
-        rel = f"{self._folder}/{safe_name(f'{self._cur_dir()}_{self._action}')}" if self._combos else self._rel_path
-        return with_ext(self.output_dir() / (rel + opts.tag), opts.ext)
+        # 有 combos 时文件名跟着下拉框走（单方向，不写方向）；没有就用传进来的固定路径
+        if self._combos:
+            stem = item_stem(self._folder, self._action, tag=opts.tag)
+            rel = f"{self._folder}/{safe_name(stem)}"
+        else:
+            rel = self._rel_path + opts.tag
+        return with_ext(self.output_dir() / rel, opts.ext)
 
 
 def _wrap(layout) -> QWidget:

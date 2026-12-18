@@ -17,6 +17,7 @@ from .core.blankcheck import blank_sequences
 from .core import compose      # M45：叠层配方（叠哪些层、穿戴什么）
 from .core import rarity       # M51：角色卡面品质（橙卡 / 红卡）默认名单 + 覆写
 from .core.export import default_output_dir, is_inside, safe_name   # M45：动画导出
+from .core.export.naming import item_stem                      # 导出命名
 from .core.export.batch import plan_combos, planned_dirs_paths, planned_paths   # M45：批量导出计划
 from .core.export.multi import (MultiTarget, count_outputs, planned_outputs,    # M46：批量导出多个角色
                                 default_look as multi_default_look)
@@ -1879,14 +1880,18 @@ class MainWindow(QMainWindow):
 
     # ---------------- M45：导出当前动画（GIF / APNG）----------------
     def _export_name(self, target) -> str:
-        """导出文件夹用的资源名，如「503122_宝箱怪」「501521005_女侠客」。"""
+        """导出用的资源名（旧版规范）：中文名-ID，如「女侠客-501521005」。没有中文名时只用 ID / 原名。"""
         if hasattr(target, "parts"):                       # 组
             label = self._look_group_label(target)          # 中文名，没有就是组名/ID
-            if label.startswith(target.res_id):             # 套装组名本来就带 ID
-                return label
-            return f"{target.res_id}_{label}" if label != target.res_id else target.res_id
+            rid = target.res_id
+            if label.startswith(rid + "_") or label.startswith(rid + "-"):
+                label = label[len(rid) + 1:]
+            label = label.strip()
+            if not label or label == rid:
+                return rid
+            return f"{label}-{rid}"
         cn = self._namemap.lookup(target.name, target.res_id) if self._namemap else None
-        return f"{target.name}_{cn}" if cn else target.name    # 单部件
+        return f"{cn}-{target.res_id}" if cn else target.name    # 单部件
 
     def _layer_display_names(self, keys: list[str]) -> list[str]:
         """把叠层的层名换成给人看的中文名（导出弹窗「本次叠层」用）。"""
@@ -1977,7 +1982,7 @@ class MainWindow(QMainWindow):
             layers=" · ".join(self._layer_display_names(job["stack"].part_keys)),
             fps=self.anim_view._fps,
             default_dir=default_output_dir(Path(root)),
-            rel_path=f"{safe_name(job['name'])}/{safe_name(f'{d}_{a}')}",
+            rel_path=f"{safe_name(job['name'])}/{safe_name(item_stem(job['name'], a))}",
             settings=self._settings,
             scopes={"direction": len(dir_items), "all": len(all_items)},
             scope=scope, direction=d, action=a,
@@ -2083,10 +2088,11 @@ class MainWindow(QMainWindow):
                 "导出期间会反复触发自动刷新，导出的文件也可能被当成资源扫进来。\n仍要导出到这里吗？")
             if ans != QMessageBox.Yes:
                 return
+        multi_dir = len({d for d, _ in items}) > 1
         if dirs_mode:
             planned = planned_dirs_paths(items, out_dir, name, opts.ext, opts.dirs_frame + 1)
         else:
-            planned = planned_paths(items, out_dir, name, opts.ext, showcase, opts.tag)
+            planned = planned_paths(items, out_dir, name, opts.ext, showcase, opts.tag, multi_dir=multi_dir)
         exist = [p for p in planned if p.exists()]
         if exist:
             kind = "文件夹" if opts.fmt == "pngseq" else "文件"          # PNG 序列：每个动画是一个文件夹
@@ -2100,7 +2106,8 @@ class MainWindow(QMainWindow):
 
         worker = BatchExportWorker(job["target"], items, look, ctx, opts, out_dir, name,
                                    canvas_align, showcase, self, labels=sc_label,
-                                   dirs_frame=opts.dirs_frame if dirs_mode else None)
+                                   dirs_frame=opts.dirs_frame if dirs_mode else None,
+                                   multi_dir=multi_dir)
         self._export_worker = worker
         # 进度条：可取消。取消 = 请求线程在「下一项开始前」停下，已写好的文件保留
         n = len(planned) if (dirs_mode or showcase) else len(items)

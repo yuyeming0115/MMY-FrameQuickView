@@ -46,6 +46,9 @@ if TYPE_CHECKING:            # 只给编辑器/类型检查用，运行时不导
 # 跨 ID 穿戴的三个槽位（M38）：时装 / 头发 / 武器
 LOOK_SLOTS = ("body", "hair", "weapon")
 
+# 骑乘动作：导出/预览时自动叠上默认坐骑（旧版导出规范）
+RIDE_ACTIONS = ("ride_idle", "ride_run")
+
 
 # =====================================================================
 # 输入输出的数据结构
@@ -324,6 +327,49 @@ def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
     return out
 
 
+def default_mount_group(ctx: ComposeContext):
+    """默认坐骑组：ctx.groups 里第一个坐骑组（按扫描顺序，当前数据为 50302301 开明兽）。
+
+    坐骑组判定只看部件结构（含 ride_front / ride_back），不看 ID 前缀。
+    """
+    for g in ctx.groups:
+        if g.is_flat or g.is_outfit or g.is_variant:
+            continue
+        if any(p.part in ("ride_front", "ride_back") for p in g.parts):
+            return g
+    return None
+
+
+def _mount_entries(grp, display, direction, action, ctx, entries) -> list:
+    """骑乘动作自动叠上默认坐骑（旧版规范）：主角的 ride_idle / ride_run 带坐骑。
+
+    只在模块化角色（body/hair/weapon）且当前动作确实有角色帧时追加；
+    坐骑自己的组（没有 body/hair/weapon）不会再叠坐骑。
+    坐骑部件和角色一起按 layer_order 排序：坐骑影子/ride_back 在下、ride_front 在上。
+    """
+    if action not in RIDE_ACTIONS or ctx.tpl is None:
+        return []
+    if not is_modular_look(display) or not any(e[1] for e in entries):
+        return []
+    mg = default_mount_group(ctx)
+    if mg is None or mg.key == grp.key:
+        return []
+    out: list = []
+    tpl = ctx.tpl
+    for p in render_parts(mg):
+        ad = p.action_data(direction, action)
+        if ad is None:
+            ad = next((a for col in p.matrix.values() for a in col.values()), None)
+        if ad is None or not ad.frames:
+            continue
+        if p.is_flat:
+            rank = (1, len(tpl.layer_order))
+        else:
+            rank = (0, tpl.layer_rank(p.part))
+        out.append((rank, ad.frames, p.is_flat, p.name, p.name))
+    return out
+
+
 # =====================================================================
 # 全局穿戴：翅膀 / 特效（M26、M28）
 # =====================================================================
@@ -436,6 +482,7 @@ def build_stack(target, direction: str, action: str,
             rank = (0, tpl.layer_rank(p.part))
         entries.append((rank, ad.frames if ad else [], p.is_flat, key, p.name))
     entries.extend(_dressed_look_entries(grp, display, direction, action, look, ctx))
+    entries.extend(_mount_entries(grp, display, direction, action, ctx, entries))
     entries.sort(key=lambda e: e[0])          # 稳定排序：同一排序键保持原先后顺序
 
     for idx, (_rank, frames, is_flat, key, scale_key) in enumerate(entries):

@@ -40,7 +40,7 @@ from src.core.template import load_templates
 assert not any(m.startswith("PySide6") for m in sys.modules), "导出核心不应导入 PySide6"
 
 CANVAS = (160, 160)
-NAME = "501521005_女侠客"
+NAME = "女侠客-501521005"
 
 
 def make_part(folder: Path, box, color, step: int = 1) -> None:
@@ -125,10 +125,10 @@ def main():
         print("== 2. 路径 ==")
         assert with_ext(Path("a/b"), "gif") == Path("a/b.gif") and with_ext(Path("a/b"), "") == Path("a/b")
         assert with_ext(Path("a/x.v2_女侠客"), "gif").name == "x.v2_女侠客.gif", "资源名里有点号也不能被当成扩展名"
-        assert item_path(out, "x.v2", "SE", "idle", "").name == "SE_idle", "PNG 序列：文件夹名不带点"
-        assert showcase_path(out, NAME, "E", "").name == "E_展示"
+        assert item_path(out, "x.v2", "SE", "idle", "").name == "x.v2-待机", "资源名里的点号不被当成扩展名"
+        assert showcase_path(out, NAME, "E", "").name == "女侠客-501521005-展示"
         assert [p.name for p in planned_paths([("E", "idle"), ("E", "attack")], out, NAME, "", False)] == \
-            ["E_idle", "E_attack"]
+            ["女侠客-501521005-待机", "女侠客-501521005-攻击"]
         print("  ✓ 没有扩展名时不会多出一个点；资源名里的点号不会被当成扩展名")
 
         # ---------------- 3. 文字标签 ----------------
@@ -181,23 +181,25 @@ def main():
         rep = run_batch(grp, all_items, look, ctx, ExportOptions(fmt="pngseq", background=None), pdir, NAME)
         assert (len(rep.ok), len(rep.skipped), len(rep.failed)) == (4, 1, 0), rep.summary()
         folders = sorted(p.name for p in (pdir / NAME).iterdir())
-        assert folders == ["E_attack", "E_idle", "SE_attack", "SE_idle"], folders
-        assert len(list((pdir / NAME / "E_idle").glob("*.png"))) == 6
-        assert len(list((pdir / NAME / "SE_attack").glob("*.png"))) == 4
+        assert folders == sorted(["女侠客-501521005-攻击-E", "女侠客-501521005-待机-E",
+                                  "女侠客-501521005-攻击-SE", "女侠客-501521005-待机-SE"]), folders
+        assert len(list((pdir / NAME / "女侠客-501521005-待机-E").glob("*.png"))) == 6
+        assert len(list((pdir / NAME / "女侠客-501521005-攻击-SE").glob("*.png"))) == 4
         print(f"  ✓ PNG 序列 {rep.summary()}：每个动作一个文件夹，帧数正确")
 
         # 展示合集：不标注 → 左上角没有任何东西
         nol = out / "sc_plain"
         run_batch(grp, e_items, look, ctx, ExportOptions(fmt="pngseq", background=None, crop_padding=None),
                   nol, NAME, showcase=True, showcase_labels=False)
-        plain_frames = sorted((nol / NAME / "E_展示").glob("*.png"))
+        plain_frames = sorted((nol / NAME / "女侠客-501521005-展示").glob("*.png"))
         assert len(plain_frames) == 10, "idle 6 + attack 4"
         assert not any(corner_has_ink(Image.open(f)) for f in plain_frames), "没勾选标注时左上角应是空的"
         # 展示合集 + 标注：每一帧左上角都有标签；同一段的标签一样、不同段不一样
         wl = out / "sc_label"
         run_batch(grp, e_items, look, ctx, ExportOptions(fmt="pngseq", background=None, crop_padding=None),
                   wl, NAME, showcase=True, showcase_labels=True)
-        fr = [Image.open(f).convert("RGBA").crop((0, 0, 60, 24)) for f in sorted((wl / NAME / "E_展示").glob("*.png"))]
+        fr = [Image.open(f).convert("RGBA").crop((0, 0, 60, 24))
+              for f in sorted((wl / NAME / "女侠客-501521005-展示").glob("*.png"))]
         assert len(fr) == 10 and all(f.getchannel("A").getbbox() is not None for f in fr), "每一帧都应有标签"
         assert len({f.tobytes() for f in fr[:6]}) == 1, "idle 这一段（前 6 帧）标签应完全一样"
         assert len({f.tobytes() for f in fr[6:]}) == 1, "attack 这一段（后 4 帧）标签应完全一样"
@@ -205,7 +207,7 @@ def main():
         # 自选动作：只放 attack（界面层按勾选过滤 items 再交给 run_batch）
         pick = [c for c in e_items if c[1] == "attack"]
         run_batch(grp, pick, look, ctx, ExportOptions(fmt="gif", fps=12), out / "sc_pick", NAME, showcase=True)
-        assert Image.open(out / "sc_pick" / NAME / "E_展示.gif").n_frames == 4
+        assert Image.open(out / "sc_pick" / NAME / "女侠客-501521005-展示.gif").n_frames == 4
         print("  ✓ 展示合集：标注 / 不标注 / 自选动作")
 
         # ---------------- 5. 界面：弹窗 ----------------
@@ -286,7 +288,7 @@ def main():
                                     ExportOptions(fmt="pngseq", background=None, crop_padding=None),
                                     dest, tmp, sc_actions=["attack"], sc_label=True)
             assert settle(app, lambda: "rep" in got, 30), "导出应在 30 秒内结束"
-            files = sorted((dest / NAME / "E_展示").glob("*.png"))
+            files = sorted((dest / NAME / "女侠客-501521005-展示").glob("*.png"))
             assert len(files) == 4, f"只选了 attack（4 帧）: {len(files)}"
             assert all(corner_has_ink(Image.open(f)) for f in files), "标注应画上"
             print(f"  ✓ 展示合集（只选 attack + 标注 + PNG 序列）：{len(files)} 张")
@@ -298,7 +300,8 @@ def main():
                                     ExportOptions(fmt="pngseq", background=None), dest2, tmp)
             assert settle(app, lambda: "rep" in got, 30)
             assert sorted(p.name for p in (dest2 / NAME).iterdir()) == \
-                ["E_attack", "E_idle", "SE_attack", "SE_idle"]
+                sorted(["女侠客-501521005-攻击-E", "女侠客-501521005-待机-E",
+                        "女侠客-501521005-攻击-SE", "女侠客-501521005-待机-SE"])
             print(f"  ✓ 整个角色 PNG 序列：{got['rep'].summary()}")
         finally:
             win.close()

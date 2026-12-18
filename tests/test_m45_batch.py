@@ -42,7 +42,7 @@ from src.core.template import load_templates
 assert not any(m.startswith("PySide6") for m in sys.modules), "批量导出核心不应导入 PySide6"
 
 CANVAS = (160, 160)
-NAME = "501521005_女侠客"
+NAME = "女侠客-501521005"
 
 
 def make_part(folder: Path, box, color, step: int = 1) -> None:
@@ -109,10 +109,11 @@ def main():
         assert (len(rep.ok), len(rep.skipped), len(rep.failed)) == (4, 1, 0), rep.summary()
         assert rep.skipped[0][0] == "SE · dead" and "空帧" in rep.skipped[0][1], rep.skipped
         files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-        assert files == [f"{NAME}/E_attack.gif", f"{NAME}/E_idle.gif",
-                         f"{NAME}/SE_attack.gif", f"{NAME}/SE_idle.gif"], files
-        assert Image.open(item_path(out, NAME, "E", "idle", "gif")).n_frames == 6
-        assert Image.open(item_path(out, NAME, "SE", "attack", "gif")).n_frames == 4
+        assert files == sorted([f"{NAME}/女侠客-501521005-攻击-E.gif", f"{NAME}/女侠客-501521005-待机-E.gif",
+                                f"{NAME}/女侠客-501521005-攻击-SE.gif",
+                                f"{NAME}/女侠客-501521005-待机-SE.gif"]), files
+        assert Image.open(item_path(out, NAME, "E", "idle", "gif", multi_dir=True)).n_frames == 6
+        assert Image.open(item_path(out, NAME, "SE", "attack", "gif", multi_dir=True)).n_frames == 4
         assert prog[0] == (0, 5, "E · idle") and prog[-1][:2] == (5, 5), prog
         assert rep.folder == out / NAME and "跳过 SE · dead" in rep.details()
         print(f"  ✓ {rep.summary()}；空帧已跳过并写明原因；进度 {prog[0]} … {prog[-1]}")
@@ -123,7 +124,7 @@ def main():
                          ExportOptions(fmt="apng", fps=12), out, NAME, showcase=True)
         assert len(rep2.ok) == 1, rep2.summary()
         path, info = rep2.ok[0][1], rep2.ok[0][2]
-        assert path == showcase_path(out, NAME, "E", "png") and path.name == "E_展示.png"
+        assert path == showcase_path(out, NAME, "E", "png") and path.name == "女侠客-501521005-展示.png"
         assert info["frames"] == 10, f"idle 6 + attack 4 = 10 帧: {info}"
         print(f"  ✓ {path.name}：{info['frames']} 帧 {info['size']}")
 
@@ -140,7 +141,8 @@ def main():
 
         # ---------------- 5. 中途取消不留半截文件 ----------------
         print("== 5. 中途取消 ==")
-        want = {"E_idle.gif": 6, "E_attack.gif": 4, "SE_idle.gif": 6, "SE_attack.gif": 4}
+        want = {"女侠客-501521005-待机-E.gif": 6, "女侠客-501521005-攻击-E.gif": 4,
+                "女侠客-501521005-待机-SE.gif": 6, "女侠客-501521005-攻击-SE.gif": 4}
         for limit in (3, 9, 15, 22):                       # 在不同位置喊停
             shutil.rmtree(out / "cancel", ignore_errors=True)
             calls = {"n": 0}
@@ -177,8 +179,9 @@ def main():
 
         # ---------------- 7. 路径 ----------------
         assert [p.name for p in planned_paths(all_items[:2], out, NAME, "gif", False)] == \
-            ["E_idle.gif", "E_attack.gif"]
-        assert [p.name for p in planned_paths(all_items[:2], out, NAME, "gif", True)] == ["E_展示.gif"]
+            ["女侠客-501521005-待机.gif", "女侠客-501521005-攻击.gif"]
+        assert [p.name for p in planned_paths(all_items[:2], out, NAME, "gif", True)] == \
+            ["女侠客-501521005-展示.gif"]
         print("== 7. planned_paths ✓ ==")
 
         # ---------------- 8. 界面 ----------------
@@ -231,7 +234,7 @@ def main():
             # 主窗口批量流程（不弹报告框，直接收集报告）
             settle(app, lambda: win._group is not None, 5)
             job = win._export_job()
-            assert job is not None and job["name"] == NAME, job and job["name"]
+            assert job is not None and job["name"] == "女侠客-501521005", job and job["name"]
             ctx2, look2 = win._compose_ctx(), win._look_snapshot(win._group)
             items = plan_combos(job["target"], look2, ctx2)
             assert items == all_items, f"界面和 core 的导出计划应一致: {items}"

@@ -20,6 +20,7 @@ from .. import compose
 from ..render import SequenceRender
 from . import FORMATS, ExportOptions, content_bbox, export_frames, safe_name, with_ext
 from .label import action_label, direction_label
+from .naming import dirs_stem, item_stem, showcase_stem
 
 
 # =====================================================================
@@ -71,32 +72,36 @@ def plan_combos(target, look: "compose.LookConfig", ctx: "compose.ComposeContext
 # 输出路径
 # =====================================================================
 def item_path(out_dir: Path, name: str, direction: str, action: str, ext: str, tag: str = "",
-              flat: bool = False) -> Path:
-    """单个动画的输出路径。
+              flat: bool = False, multi_dir: bool = False) -> Path:
+    """单个动画的输出路径（旧版规范：中文名-ID-中文动作[-方向]）。
 
-    默认：输出目录 / 资源名 / 方向_动作{标记}.扩展名（横条图的标记是「_横条」）
-    flat=True（批量导出多个角色用）：所有文件放在输出目录里，文件名带上资源名：
-        输出目录 / 资源名_动作_方向{标记}.扩展名      例：501031001_attack_SE.png
+    name 是资源名（中文名-ID，见 naming.py）。多方向并存时文件名追加方向，单方向不写方向。
+    flat=True（批量导出多个角色用）：所有文件放在输出目录里；flat=False：放进「资源名」文件夹。
     """
+    stem = item_stem(name, action, direction, multi_dir, tag)
     if flat:
-        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(action)}_{safe_name(direction)}{tag}", ext)
-    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_{safe_name(action)}{tag}", ext)
+        return with_ext(Path(out_dir) / safe_name(stem), ext)
+    return with_ext(Path(out_dir) / safe_name(name) / safe_name(stem), ext)
 
 
 def showcase_path(out_dir: Path, name: str, direction: str, ext: str, tag: str = "",
-                  flat: bool = False) -> Path:
-    """展示合集的输出路径：输出目录 / 资源名 / 方向_展示{标记}.扩展名；flat 时 输出目录 / 资源名_方向_展示{标记}.扩展名"""
+                  flat: bool = False, multi_dir: bool = False) -> Path:
+    """展示合集的输出路径：资源名-展示[-方向]"""
+    stem = showcase_stem(name, direction, multi_dir, tag)
     if flat:
-        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(direction)}_展示{tag}", ext)
-    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(direction)}_展示{tag}", ext)
+        return with_ext(Path(out_dir) / safe_name(stem), ext)
+    return with_ext(Path(out_dir) / safe_name(name) / safe_name(stem), ext)
 
 
 def planned_paths(items: list[tuple[str, str]], out_dir: Path, name: str, ext: str,
-                  showcase: bool, tag: str = "", flat: bool = False) -> list[Path]:
+                  showcase: bool, tag: str = "", flat: bool = False,
+                  multi_dir: bool | None = None) -> list[Path]:
     """这次会写出哪些文件（导出前检查「已存在」用）。"""
+    if multi_dir is None:
+        multi_dir = len({d for d, _ in items}) > 1
     if showcase:
-        return [showcase_path(out_dir, name, items[0][0], ext, tag, flat)] if items else []
-    return [item_path(out_dir, name, d, a, ext, tag, flat) for d, a in items]
+        return [showcase_path(out_dir, name, items[0][0], ext, tag, flat, multi_dir)] if items else []
+    return [item_path(out_dir, name, d, a, ext, tag, flat, multi_dir) for d, a in items]
 
 
 # =====================================================================
@@ -171,6 +176,7 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
               ctx: "compose.ComposeContext", opts: ExportOptions, out_dir: Path, name: str,
               canvas_align: bool = True, showcase: bool = False, showcase_labels: bool = False,
               labels: bool = False, flat: bool = False, skip_existing: bool = False,
+              multi_dir: bool | None = None,
               progress: Callable[[int, int, str], None] | None = None,
               should_stop: Callable[[], bool] | None = None) -> BatchReport:
     """按 items 逐个导出。
@@ -188,15 +194,39 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
     """
     rep = BatchReport(folder=Path(out_dir) if flat else Path(out_dir) / safe_name(name))
     total = len(items)
+    if multi_dir is None:
+        multi_dir = len({d for d, _ in items}) > 1
     want_labels = labels or showcase_labels
 
     def report_progress(done: int, label: str) -> None:
         if progress is not None:
             progress(done, total, label)
 
+    # 批量：同一角色所有动作（含叠层后的坐骑）共用同一个裁剪框 → 导出的 GIF 尺寸统一、
+    # 角色在各动作之间位置不跳（旧版导出规范）。只裁剪模式需要；只渲染一遍求并集，再导出。
+    if opts.crop_padding is not None and not showcase and len(items) > 1:
+        boxes: list[tuple[int, int, int, int]] = []
+        for d, a in items:
+            if should_stop is not None and should_stop():
+                rep.cancelled = True
+                return rep
+            try:
+                frames, _why = _frames_for(target, d, a, look, ctx, canvas_align, should_stop)
+            except Exception:
+                continue
+            if frames is None:
+                continue
+            b = content_bbox(frames)
+            if b is not None:
+                boxes.append(b)
+        if boxes:
+            opts = dataclasses.replace(opts, shared_bbox=(
+                min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes)))
+
     # ---------------- 展示合集：所有动作串成一个文件 ----------------
     if showcase:
-        sc_path = showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat) if items else None
+        sc_path = showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat, multi_dir) if items else None
         if skip_existing and sc_path is not None and sc_path.exists():
             rep.skipped.append((f"{items[0][0]} · 展示合集", "已存在，已跳过"))
             report_progress(total, "已跳过")
@@ -248,7 +278,7 @@ def run_batch(target, items: list[tuple[str, str]], look: "compose.LookConfig",
             return rep
         label = f"{d} · {a}"
         report_progress(k, label)
-        path = item_path(out_dir, name, d, a, opts.ext, opts.tag, flat)
+        path = item_path(out_dir, name, d, a, opts.ext, opts.tag, flat, multi_dir)
         if skip_existing and path.exists():              # 接着上次继续：已经导出过的不再重做
             rep.skipped.append((label, "已存在，已跳过"))
             continue
@@ -292,11 +322,11 @@ def plan_dirs_groups(items: list[tuple[str, str]]) -> list[tuple[str, list[str]]
 
 
 def dirs_path(out_dir: Path, name: str, action: str, frame_no: int, ext: str, flat: bool = False) -> Path:
-    """「各方向拼一张」的输出路径：输出目录 / 资源名 / 动作_全向_帧N.扩展名（N 从 1 开始）；
-    flat 时 输出目录 / 资源名_动作_全向_帧N.扩展名"""
+    """「各方向拼一张」的输出路径（旧版规范：资源名-中文动作-全向-帧N）。"""
+    stem = dirs_stem(name, action, frame_no)
     if flat:
-        return with_ext(Path(out_dir) / f"{safe_name(name)}_{safe_name(action)}_全向_帧{frame_no}", ext)
-    return with_ext(Path(out_dir) / safe_name(name) / f"{safe_name(action)}_全向_帧{frame_no}", ext)
+        return with_ext(Path(out_dir) / safe_name(stem), ext)
+    return with_ext(Path(out_dir) / safe_name(name) / safe_name(stem), ext)
 
 
 def planned_dirs_paths(items: list[tuple[str, str]], out_dir: Path, name: str, ext: str,
