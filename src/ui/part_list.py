@@ -22,7 +22,7 @@ from .flow_layout import FlowLayout
 from ..core.cleanup import cleanup_target_parts, collect_extra_cleanup_items
 from ..core.namemap import NameMap
 from ..core.rarity import RARITY_ORANGE, RARITY_RED, rarity_label
-from ..core.scanner import PartData, ScanResult
+from ..core.scanner import PartData, ScanResult, level_label
 from ..core.template import Template
 
 GOLD = QColor("#D4AF37")
@@ -352,6 +352,8 @@ class PartList(QFrame):
                         # 用组内任意部件的文件夹名做精确查找
                         first = grp.parts[0]
                         header = self._namemap.display(first.name, grp.res_id)
+                    if getattr(grp, "level", ""):
+                        header += f" · {level_label(grp.level)}"
                 if grp.has_issues:
                     header += "  🔴"
                 elif self._fills_check and grp.has_warnings:

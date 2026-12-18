@@ -88,6 +88,8 @@ class PartData:
     warning_actions: dict[str, list[str]] = field(default_factory=dict)
     # 扁平结构资源（特效类）：无方向/动作层级，matrix key 为虚拟方向（如「特效」）
     is_flat: bool = False
+    # M53：进阶/等级后缀（`_lv1` / `_lv2` …）；空 = 基础装
+    level: str = ""
 
     @property
     def name(self) -> str:
@@ -129,6 +131,7 @@ class IdGroup:
     is_outfit: bool = False                   # 是否套装组
     is_variant: bool = False                  # M36.1：是否 worldboss 变体组（左栏主项）
     display_name: str = ""                    # 套装/变体组头显示名（ID 组为空）
+    level: str = ""                           # M53：等级后缀（lv1/lv2/lv3），空 = 基础装
     # 配套异常：某部位缺失而组内其他部件拥有的 (direction, action)
     pairing_issues: list[str] = field(default_factory=list)
     # 按角色类型+方向基准的缺漏（组视图按钮矩阵/状态栏用）
@@ -271,23 +274,33 @@ def _is_leaf_part_folder(folder: Path, tpl: Template) -> bool:
     return any(name in dirs for name in children)
 
 
-def _parse_folder_or_struct(folder: Path, tpl: Template) -> tuple[str, str | None] | None:
-    """先按名字解析，失败时用子目录结构兜底（整体资源）。
+def _parse_folder_or_struct(folder: Path, tpl: Template) -> tuple[str, str | None, str] | None:
+    """先按名字解析，失败时用子目录结构兜底（整体资源）。返回 (res_id, part, level)。
 
-    - 名字命中 {id}_{part} 或纯 ID → 直接返回
+    - 名字命中 {id}_{part} 或纯 ID → 直接返回（尾置 `_lvN` 会作为 level 剥离）
     - 名字不命中但子目录结构像部件 → 视为整体资源，res_id 取文件夹名的数字前缀
       （如 503026_神龙 → res_id=503026）；无数字前缀则用整个文件夹名
     - 都不命中 → 返回 None（交给上层继续递归）
     """
-    parsed = tpl.parse_folder_name(folder.name)
+    parsed = tpl.parse_folder_name_ex(folder.name)
     if parsed is not None:
         return parsed
     if _looks_like_part_folder(folder, tpl):
         m = re.match(r"^(\d+)", folder.name)
         res_id = m.group(1) if m else folder.name
-        return res_id, None
+        return res_id, None, ""
     return None
 
+
+
+def level_label(level: str) -> str:
+    """M53：等级后缀的显示名（lv1 → 1阶，lv2 → 2阶…；无法识别的原样返回）。"""
+    if not level:
+        return ""
+    m = re.fullmatch(r"lv(\d+)", level, re.IGNORECASE)
+    if m:
+        return f"{int(m.group(1))}阶"
+    return level
 
 
 def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None:
@@ -299,7 +312,7 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
     parsed = _parse_folder_or_struct(folder, tpl)
     if parsed is None:
         return None
-    res_id, part = parsed
+    res_id, part, level = parsed
     raw_type = char_type_of(res_id) if char_type_of else None
     if raw_type:
         char_type = tpl.resolve_char_type(raw_type)
@@ -343,6 +356,7 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
         return PartData(
             folder=folder, res_id=res_id, part=None, matrix=matrix,
             character_type=char_type, effective_type="flat", is_flat=True,
+            level=level,
         )
 
     # matrix 的 key 统一为 (direction, action) 语义
@@ -378,7 +392,10 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
     # 翅膀部件用 wings 规则；坐骑部件用 mount 规则；其他按角色类型。
     # NPC 兜底：匹配表未标类型（default non_protagonist）且实际无任何
     # attack/skill/hurt/block/dead/ride_* 动作 → 按 npc 规则（5方向仅 idle/run）。
-    if part == "shadow":
+    if level:
+        # M53：进阶/等级变体（如 _lv1）只按自身拥有的动作播放，不套主角查漏基准
+        part_type = "level"
+    elif part == "shadow":
         part_type = ""  # 空 → expected_actions 返回 [] → 不查漏
     elif part == "wings":
         part_type = "wings"
@@ -400,6 +417,9 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
             if not (owned_actions & combat) and not (owned_actions & ride):
                 part_type = "npc"
     # fills 的查漏基准：与主体一致（按角色类型），但结果记入警告级
+    if level:
+        missing_directions = []
+        unexpected_directions = []
     missing_directions_ = missing_directions
     missing_actions_ = missing_actions
     for d in (matrix if part != "fills" else set(tpl.directions)):
@@ -429,6 +449,7 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
             missing_directions=[], missing_actions={},
             extra_actions=extra_actions,
             warning_directions=warning_directions, warning_actions=warning_actions,
+            level=level,
         )
 
     return PartData(
@@ -438,6 +459,7 @@ def scan_part(folder: Path, tpl: Template, char_type_of=None) -> PartData | None
         unexpected_directions=unexpected_directions,
         missing_actions=missing_actions,
         extra_actions=extra_actions,
+        level=level,
     )
 
 
@@ -547,7 +569,10 @@ def _find_part_units(root: Path, tpl: Template, max_depth: int) -> list[tuple[Pa
             #（body/hair/weapon/shadow…）。纯 ID 文件夹（part=None）不参与部位判定。
             part_types = {p[1] for p in (tpl.parse_folder_name(c.name) for c in leaves)
                           if p and p[1]}
+            has_level = any((tpl.parse_folder_name_ex(c.name) or (None, None, ""))[2]
+                            for c in leaves)
             if (len(leaves) >= 2 and len(ids) >= 2
+                    and not has_level
                     and len(leaves) + len(flats) <= tpl.outfit_merge_max
                     and len(cats) == 1 and "" not in cats
                     and len(part_types) >= 2):
@@ -570,7 +595,7 @@ def _group_parts(parts: list[PartData], tpl: Template, char_type_of=None,
     （组头 `{id}_世界BOSS · 中文名`），查漏按 worldboss 规则独立进行。
     """
     outfit_members = {id(pd) for members in (outfit_by_parent or {}).values() for pd in members}
-    by_id: dict[str, list[PartData]] = {}
+    by_id: dict[tuple[str, str], list[PartData]] = {}
     wb_singles: list[PartData] = []
     for p in parts:
         if id(p) in outfit_members:
@@ -578,10 +603,20 @@ def _group_parts(parts: list[PartData], tpl: Template, char_type_of=None,
         if p.part == "worldboss":
             wb_singles.append(p)    # M36.1：变体独立成组，不进同 ID 组
             continue
-        by_id.setdefault(p.res_id, []).append(p)
+        level = getattr(p, "level", "")
+        by_id.setdefault((p.res_id, level), []).append(p)
 
     groups: list[IdGroup] = []
-    for res_id, members in by_id.items():
+    dropped: set[int] = set()
+    for (res_id, level), members in by_id.items():
+        # M53：同 ID 下按等级拆成独立组（基础装 / lv1 / lv2 / lv3）；整装层
+        # （如 `501121001_lv1`，part=None）与同等级的分件（`..._body_lv1` 等）同时存在时，
+        # 分件叠层已经能还原整装画面（实测逐像素一致），丢弃整装层避免重复叠加。
+        if level:
+            partful = [p for p in members if p.part is not None]
+            if partful:
+                dropped.update(id(p) for p in members if p.part is None)
+                members = partful
         # 组内排序：layer_order 越靠前（越底层）排越前
         members.sort(key=lambda p: tpl.layer_rank(p.part))
         member_parts = [p.part for p in members]
@@ -591,12 +626,14 @@ def _group_parts(parts: list[PartData], tpl: Template, char_type_of=None,
         else:
             # 匹配表未标注类型 → 按模板分类规则推断（与 scan_part 一致）
             char_type = tpl.infer_char_type(res_id, member_parts) or tpl.default_character_type
-        grp = IdGroup(res_id=res_id, parts=members, character_type=char_type)
-        grp.key = res_id
+        grp = IdGroup(res_id=res_id, parts=members, character_type=char_type, level=level)
+        grp.key = f"{res_id}_{level}" if level else res_id
         # 资源分类标注（左栏 chips 过滤用）：部件特征优先于 ID 前缀
         grp.category = tpl.classify(res_id, member_parts)
         _finalize_group(grp, tpl)
         groups.append(grp)
+    if dropped:
+        parts[:] = [p for p in parts if id(p) not in dropped]
 
     for parent, members in (outfit_by_parent or {}).items():
         groups.append(_build_outfit_group(parent, members, tpl))
@@ -650,6 +687,18 @@ def _finalize_group(grp: IdGroup, tpl: Template) -> None:
     grp.is_flat = bool(members) and all(p.is_flat for p in members)
     if grp.is_flat:
         grp.effective_type = "flat"
+        return
+    # M53：进阶/等级组（lv1/lv2/lv3）只按自身拥有的动作播放，不套主角查漏基准
+    if getattr(grp, "level", ""):
+        grp.effective_type = "level"
+        grp.missing_directions = []
+        grp.unexpected_directions = []
+        grp.missing_actions = {}
+        grp.extra_actions = {}
+        grp.missing_fills = []
+        grp.fills_warning_directions = []
+        grp.fills_warning_actions = {}
+        grp.pairing_issues = []
         return
     # M36：worldboss 是独立变体（不是 shadow 那类叠层配套件），不参与组级并集/
     # 查漏/类型判定——否则其 SE 动作会掩盖主体的组级查漏、纯 ID 组会被误报异常。

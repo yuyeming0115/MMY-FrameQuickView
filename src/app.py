@@ -29,7 +29,7 @@ from .core.cleanup import (
     move_to_trash,
 )
 from .core.namemap import NameMap, discover_map_file
-from .core.scanner import IdGroup, PartData, ScanResult, scan_root
+from .core.scanner import IdGroup, PartData, ScanResult, level_label, scan_root
 from .core.stats import build_hud_stats
 from .core.template import Template, extract_weapon_tag, load_templates
 from .ui.anim_view import AnimView
@@ -1097,6 +1097,8 @@ class MainWindow(QMainWindow):
             cn = self._namemap.lookup(gname, self._group.res_id) \
                 if self._namemap is not None else None
             stats.title = cn or gname
+            if getattr(self._group, "level", ""):
+                stats.title += f" · {level_label(self._group.level)}"
             # M44.3 修复：部件数要按「实际显示」的算（含 M37 形象组合带出的跨 ID 部件），
             # 和状态栏同口径。以前只数组自己的部件：头发组 501111001 自己 1 个，形象组合又叠了 4 个，
             # 状态栏写「5 层叠合」而 HUD 写「1部件」，自相矛盾（实测截图）
@@ -1880,7 +1882,9 @@ class MainWindow(QMainWindow):
 
     # ---------------- M45：导出当前动画（GIF / APNG）----------------
     def _export_name(self, target) -> str:
-        """导出用的资源名（旧版规范）：中文名-ID，如「女侠客-501521005」。没有中文名时只用 ID / 原名。"""
+        """导出用的资源名（旧版规范）：中文名-ID[-lvN]，如「女侠客-501521005」。没有中文名时只用 ID / 原名。"""
+        level = getattr(target, "level", "")
+        lv_suffix = f"-{level}" if level else ""
         if hasattr(target, "parts"):                       # 组
             label = self._look_group_label(target)          # 中文名，没有就是组名/ID
             rid = target.res_id
@@ -1888,10 +1892,10 @@ class MainWindow(QMainWindow):
                 label = label[len(rid) + 1:]
             label = label.strip()
             if not label or label == rid:
-                return rid
-            return f"{label}-{rid}"
+                return f"{rid}{lv_suffix}"
+            return f"{label}-{rid}{lv_suffix}"
         cn = self._namemap.lookup(target.name, target.res_id) if self._namemap else None
-        return f"{cn}-{target.res_id}" if cn else target.name    # 单部件
+        return f"{cn}-{target.res_id}{lv_suffix}" if cn else target.name    # 单部件
 
     def _layer_display_names(self, keys: list[str]) -> list[str]:
         """把叠层的层名换成给人看的中文名（导出弹窗「本次叠层」用）。"""
@@ -2144,7 +2148,8 @@ class MainWindow(QMainWindow):
             except Exception:                    # 某个组的数据有问题：列出来但标「无可导出内容」，别让整个弹窗打不开
                 combos = []
             name = self._export_name(g)
-            out.append(MultiTarget(key=g.key, target=g, name=name, short=g.res_id,
+            short = f"{g.res_id}_{g.level}" if getattr(g, "level", "") else g.res_id
+            out.append(MultiTarget(key=g.key, target=g, name=name, short=short,
                                    label=name.replace("_", " · ", 1), combos=combos))
         return out
 

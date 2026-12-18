@@ -9,6 +9,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# M53：进阶/等级后缀 `_lv1` `_lv2` …（忽略大小写，尾置）；识别后从 ID/部位解析里剥离
+_LEVEL_RE = re.compile(r"_(lv\d+)$", re.IGNORECASE)
+
 
 @dataclass
 class Template:
@@ -144,18 +147,29 @@ class Template:
         """解析部件文件夹名 → (资源ID, 部位|None)；不匹配返回 None。
 
         规则：优先匹配 {id}_{part}（part 按长度降序避免 ride_front 被 front 截胡），
-        其次接受纯 ID（无部位后缀的整体资源）。
+        其次接受纯 ID（无部位后缀的整体资源）。尾置 `_lvN`（如 `_lv1`）会先被剥离，
+        所以 `501121001_body_lv1` → (501121001, body)，`501121001_lv1` → (501121001, None)。
         """
+        parsed = self.parse_folder_name_ex(name)
+        return (parsed[0], parsed[1]) if parsed is not None else None
+
+    def parse_folder_name_ex(self, name: str) -> tuple[str, str | None, str] | None:
+        """解析部件文件夹名 → (资源ID, 部位|None, 等级后缀)；不匹配返回 None。"""
+        base, level = name, ""
+        m = _LEVEL_RE.search(name)
+        if m:
+            base = name[:m.start()]
+            level = m.group(1).lower()
         for part in sorted(self.parts, key=len, reverse=True):
             suffix = "_" + part
-            if name.lower().endswith(suffix.lower()):
-                res_id = name[: -len(suffix)]
+            if base.lower().endswith(suffix.lower()):
+                res_id = base[: -len(suffix)]
                 if res_id:
-                    return res_id, part
-        if name and " " not in name:
+                    return res_id, part, level
+        if base and " " not in base:
             # 纯 ID（无下划线后缀）。允许数字或字母数字组合，保守起见不强制 isdigit
-            if re.fullmatch(r"[A-Za-z0-9]+", name):
-                return name, None
+            if re.fullmatch(r"[A-Za-z0-9]+", base):
+                return base, None, level
         return None
 
     def ext_set(self) -> set[str]:
