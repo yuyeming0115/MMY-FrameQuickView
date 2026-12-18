@@ -46,6 +46,8 @@ from .ui.inspector import INSPECTOR_DEFAULT_WIDTH, Inspector   # M44.2a：右栏
 # M44.2b：A 区胶片条默认高度（标题行 + 一排约 110px 高的缩略图）
 STRIP_DEFAULT_H = 190
 from .ui.part_list import PartList
+from .ui import stage_decor                     # M50：舞台场景背景 + 阵图
+from .ui.stage_decor import StageDecorPanel, clamp_int
 from .ui.template_editor import TemplateEditorDialog
 
 APP_STYLE = """
@@ -375,6 +377,12 @@ class MainWindow(QMainWindow):
         self.stats_card.action_clicked.connect(self._on_stats_action_clicked)
         self._stats_section.toggled.connect(self._on_hud_toggled)       # 折叠/展开 → 记住（QSettings）
         self._layer_section = self.inspector.add_section("显示层 / 穿戴", toggles, placeholder)
+        # M50：舞台装饰「场景 / 阵图」—— 只影响 B 区预览（场景背景下角色动画看整体效果）
+        self.stage_panel = StageDecorPanel()
+        self._stage_section = self.inspector.add_section("场景 / 阵图", self.stage_panel)
+        self.stage_panel.changed.connect(self._on_stage_decor_changed)
+        self.stage_panel.set_state(self._load_stage_decor())
+        self.anim_view.set_stage_decor(self.stage_panel.state())
         # 折叠「方向 × 动作」区块：只记住状态（下次打开沿用）
         self._matrix_section.set_expanded(
             bool(self._settings.value("inspector/matrix_open", True, type=bool)))
@@ -1146,6 +1154,34 @@ class MainWindow(QMainWindow):
         """M44.2c：舞台缩放档位变了 → 记住（下次打开沿用）。"""
         self._settings.setValue("display/zoom", zoom)
         self._settings.sync()
+
+    # ---------------- M50：舞台场景背景 / 阵图 ----------------
+    def _load_stage_decor(self) -> dict:
+        """从 QSettings 读舞台装饰状态（缺省 / 越界用 stage_decor.DEFAULT_STATE）。"""
+        d = dict(stage_decor.DEFAULT_STATE)
+        s = self._settings
+        d["scene_on"] = bool(s.value("stage/scene_on", d["scene_on"], type=bool))
+        d["scene"] = str(s.value("stage/scene", d["scene"], type=str) or d["scene"])
+        d["vignette"] = clamp_int(s.value("stage/vignette", d["vignette"]), 0, 100, d["vignette"])
+        d["array_on"] = bool(s.value("stage/array_on", d["array_on"], type=bool))
+        d["array"] = str(s.value("stage/array", d["array"], type=str) or d["array"])
+        d["array_scale"] = clamp_int(
+            s.value("stage/array_scale", d["array_scale"]), 20, 300, d["array_scale"])
+        d["array_opacity"] = clamp_int(
+            s.value("stage/array_opacity", d["array_opacity"]), 0, 100, d["array_opacity"])
+        blend = str(s.value("stage/array_blend", d["array_blend"], type=str) or "normal")
+        d["array_blend"] = blend if blend in stage_decor.BLEND_MODE_BY_KEY else "normal"
+        return d
+
+    def _on_stage_decor_changed(self) -> None:
+        """M50：右栏改了舞台装饰 → 存 QSettings + 应用到 B 区画布（纯预览）。"""
+        st = self.stage_panel.state()
+        s = self._settings
+        for key in ("scene_on", "scene", "vignette", "array_on", "array",
+                    "array_scale", "array_opacity", "array_blend"):
+            s.setValue(f"stage/{key}", st[key])
+        s.sync()
+        self.anim_view.set_stage_decor(st)
 
     def _on_matrix_section_toggled(self, expanded: bool) -> None:
         """M44.2a：右栏「方向 × 动作」区块折叠/展开 → 记住（QSettings）。"""

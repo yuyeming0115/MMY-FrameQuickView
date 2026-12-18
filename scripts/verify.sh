@@ -63,6 +63,7 @@ QUICK_TESTS=(
   tests/test_m48_layer_scale.py
   tests/test_m48_layer_scale_gui.py
   tests/test_m49_layer_scatter.py
+  tests/test_m50_stage_decor.py
   tests/test_m51_rarity.py
   tests/test_m44_layout.py
   tests/test_m44_quick_fixes.py
