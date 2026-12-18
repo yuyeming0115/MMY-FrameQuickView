@@ -86,9 +86,9 @@ def main():
         ctx = compose.ComposeContext(groups=r.groups, tpl=tpl)
         look = compose.LookConfig()
         targets = []
-        for key, name, label in (("503122", "503122_宝箱怪", "503122 · 宝箱怪"),
-                                 ("503123", "503123_地精", "503123 · 地精"),
-                                 ("50103101", "50103101_剑客", "50103101 · 剑客")):
+        for key, name, label in (("503122", "宝箱怪-503122", "503122 · 宝箱怪"),
+                                 ("503123", "地精-503123", "503123 · 地精"),
+                                 ("50103101", "剑客-50103101", "50103101 · 剑客")):
             g = groups[key]
             targets.append(MultiTarget(key=key, target=g, name=name, short=key, label=label,
                                        combos=plan_combos(g, look, ctx)))
@@ -99,9 +99,9 @@ def main():
 
         # ---------------- 1. 命名 ----------------
         print("== 1. 命名 ==")
-        dup = [MultiTarget("a", None, "501_甲", "501"), MultiTarget("b", None, "501_甲", "501"),
-               MultiTarget("c", None, "502_乙", "502")]
-        assert resolved_names(dup) == ["501_甲", "501_甲_2", "502_乙"], resolved_names(dup)
+        dup = [MultiTarget("a", None, "甲-501", "501"), MultiTarget("b", None, "甲-501", "501"),
+               MultiTarget("c", None, "乙-502", "502")]
+        assert resolved_names(dup) == ["甲-501", "甲-501_2", "乙-502"], resolved_names(dup)
         assert resolved_names(dup, short=True) == ["501", "501_2", "502"]
         assert resolved_names([MultiTarget("x", None, 'a:b/c', "a")]) == ["a_b_c"], "文件名里的非法字符要换掉"
         print("  ✓ 重名自动加 _2；只用 ID；非法字符替换")
@@ -132,11 +132,13 @@ def main():
         assert rep.skipped[0][0] == "50103101 · 剑客 · E · dead" and "空帧" in rep.skipped[0][1], rep.skipped
         names = sorted(p.name for p in o1.iterdir())
         assert names == sorted([
-            "503122_宝箱怪_attack_E_横条.png", "503122_宝箱怪_idle_E_横条.png", "503122_宝箱怪_idle_SE_横条.png",
-            "503123_地精_attack_SE_横条.png", "503123_地精_idle_E_横条.png", "503123_地精_idle_SE_横条.png",
-            "50103101_剑客_idle_E_横条.png"]), names
+            "宝箱怪-503122-攻击-E_横条.png", "宝箱怪-503122-待机-E_横条.png",
+            "宝箱怪-503122-待机-SE_横条.png",
+            "地精-503123-攻击-SE_横条.png", "地精-503123-待机-E_横条.png",
+            "地精-503123-待机-SE_横条.png",
+            "剑客-50103101-待机_横条.png"]), names
         assert rep.folder == o1
-        assert Image.open(o1 / "503122_宝箱怪_idle_E_横条.png").width > Image.open(o1 / "503122_宝箱怪_attack_E_横条.png").width, \
+        assert Image.open(o1 / "宝箱怪-503122-待机-E_横条.png").width > Image.open(o1 / "宝箱怪-503122-攻击-E_横条.png").width, \
             "idle 6 帧比 attack 4 帧的横条宽"
         # 进度：单调不回退，最后 = (总数, 总数)
         assert all(prog[i][0] <= prog[i + 1][0] for i in range(len(prog) - 1)), prog
@@ -151,12 +153,13 @@ def main():
         print("== 4. 文件夹 / 只用 ID ==")
         o2 = out / "folder"
         run_multi(targets, ctx, strip, o2, scope="all", flat=False)
-        assert sorted(p.name for p in o2.iterdir()) == ["50103101_剑客", "503122_宝箱怪", "503123_地精"]
-        assert sorted(p.name for p in (o2 / "503122_宝箱怪").iterdir()) == \
-            ["E_attack_横条.png", "E_idle_横条.png", "SE_idle_横条.png"]
+        assert sorted(p.name for p in o2.iterdir()) == sorted(["剑客-50103101", "地精-503123", "宝箱怪-503122"])
+        assert sorted(p.name for p in (o2 / "宝箱怪-503122").iterdir()) == sorted(
+            ["宝箱怪-503122-待机-E_横条.png", "宝箱怪-503122-攻击-E_横条.png",
+             "宝箱怪-503122-待机-SE_横条.png"])
         o3 = out / "short"
         run_multi(targets, ctx, strip, o3, scope="all", flat=True, short=True)
-        assert "503122_attack_E_横条.png" in {p.name for p in o3.iterdir()}
+        assert "503122-攻击-E_横条.png" in {p.name for p in o3.iterdir()}
         print("  ✓ 每个角色一个文件夹（方向_动作_横条.png）；只用 ID：503122_attack_E_横条.png")
 
         # ---------------- 5. 各方向拼一张 ----------------
@@ -166,9 +169,9 @@ def main():
         dirs_full = ExportOptions(fmt="strip", background=None, crop_padding=None, strip_mode="dirs", dirs_frame=1)
         rep4 = run_multi(targets, ctx, dirs_full, o4, flat=True, short=True)
         n4 = sorted(p.name for p in o4.iterdir())
-        assert n4 == sorted(["503122_attack_全向_帧2.png", "503122_idle_全向_帧2.png",
-                             "503123_attack_全向_帧2.png", "503123_idle_全向_帧2.png",
-                             "50103101_idle_全向_帧2.png"]), n4          # 帧号 = dirs_frame + 1 = 2
+        assert n4 == sorted(["503122-攻击-全向-帧2.png", "503122-待机-全向-帧2.png",
+                             "503123-攻击-全向-帧2.png", "503123-待机-全向-帧2.png",
+                             "50103101-待机-全向-帧2.png"]), n4          # 帧号 = dirs_frame + 1 = 2
         assert [x[0] for x in rep4.skipped if "dead" in x[0]], rep4.skipped
         # 503122 idle：E 和 SE 两格；attack 只有 E 一个方向 → 1 格
         # 503122 的 attack 只有 E 方向（资源里没有 SE 的 attack）→ 报告里写明原因；idle 两个方向齐全 → 没有提示
@@ -176,8 +179,8 @@ def main():
         assert len(notes) == 1 and "attack" in notes[0][0] and "只有 E" in notes[0][1] and "没有 SE" in notes[0][1], rep4.notes
         assert not [n for n, _w in rep4.notes if "idle" in n], "idle 两个方向都有，不该有提示"
         assert "提示 503122" in rep4.details() or "提示 503122 ·" in rep4.details(), rep4.details()
-        w_idle = Image.open(o4 / "503122_idle_全向_帧2.png").width
-        w_att = Image.open(o4 / "503122_attack_全向_帧2.png").width
+        w_idle = Image.open(o4 / "503122-待机-全向-帧2.png").width
+        w_att = Image.open(o4 / "503122-攻击-全向-帧2.png").width
         assert (w_idle, w_att) == (320, 160), f"idle 有 2 个方向、attack 只有 1 个：{w_idle} vs {w_att}"
         print(f"  ✓ {rep4.summary()}；attack 只有 1 个方向 → 1 格，idle 2 个方向 → 2 格")
 
@@ -185,11 +188,11 @@ def main():
         print("== 6. 展示合集 / 筛选 ==")
         o5 = out / "show"
         run_multi(targets[:1], ctx, strip, o5, scope="showcase", flat=True, short=True)
-        assert sorted(p.name for p in o5.iterdir()) == ["503122_E_展示_横条.png", "503122_SE_展示_横条.png"]
+        assert sorted(p.name for p in o5.iterdir()) == sorted(["503122-展示-E_横条.png", "503122-展示-SE_横条.png"])
         o6 = out / "filt"
         rep6 = run_multi(targets, ctx, strip, o6, scope="all", flat=True, short=True, dirs={"E"}, actions={"idle"})
         assert sorted(p.name for p in o6.iterdir()) == \
-            sorted(["503122_idle_E_横条.png", "503123_idle_E_横条.png", "50103101_idle_E_横条.png"]), sorted(p.name for p in o6.iterdir())
+            sorted(["503122-待机_横条.png", "503123-待机_横条.png", "50103101-待机_横条.png"]), sorted(p.name for p in o6.iterdir())
         rep7 = run_multi(targets, ctx, strip, out / "none", scope="all", dirs={"SE"}, actions={"dead"})
         assert len(rep7.skipped) == 3 and not rep7.ok and "没有可导出" in rep7.skipped[0][1], rep7.skipped
         print("  ✓ 展示合集每个方向 1 个；方向 / 动作筛选；筛光了的角色记「没有可导出」")
@@ -315,9 +318,9 @@ def main():
         # 选格式 → 预计数量和例子文件名跟着变
         d.fmt.setCurrentIndex(d.fmt.findData("strip"))
         assert f"预计导出 {count_outputs(targets, d.options(), d.scope())} 个文件" in d._sub_lbl.text(), d._sub_lbl.text()
-        assert "文件名例如：503122_宝箱怪_idle_E_横条.png" in d.path_note.text(), d.path_note.text()
+        assert "文件名例如：宝箱怪-503122-待机-E_横条.png" in d.path_note.text(), d.path_note.text()
         d._name_radios["id"].setChecked(True)
-        assert "文件名例如：503122_idle_E_横条.png" in d.path_note.text()
+        assert "文件名例如：503122-待机-E_横条.png" in d.path_note.text()
         d._layout_radios["folder"].setChecked(True)
         assert "每个角色一个文件夹" in d.path_note.text()
         d._layout_radios["flat"].setChecked(True)
@@ -446,7 +449,7 @@ def main():
             assert settle(app, lambda: "rep" in got, 60), "批量导出应在 60 秒内结束"
             files = sorted(p.name for p in (out / "ui").iterdir())
             assert len(files) == count_outputs(dlg.selected_targets(), dlg.options(), dlg.scope()) - 1, files   # 少的 1 个是空帧占位
-            assert "503122_attack_E_横条.png" in files and "503123_attack_SE_横条.png" in files, files
+            assert "503122-攻击-E_横条.png" in files and "503123-攻击-SE_横条.png" in files, files
             assert got["rep"].folder == out / "ui"
             print(f"  ✓ 真实导出：{got['rep'].summary()}，{len(files)} 个文件平铺在输出目录")
 

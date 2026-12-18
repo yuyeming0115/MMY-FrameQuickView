@@ -42,7 +42,7 @@ from src.core.template import load_templates
 assert not any(m.startswith("PySide6") for m in sys.modules), "导出核心不应导入 PySide6"
 
 CANVAS = (160, 160)
-NAME = "501521005_女侠客"
+NAME = "女侠客-501521005"
 SE_SHIFT = 40          # SE 方向的内容比 E 方向向右偏这么多像素（这样两个方向的画面不同，才能验证顺序和取帧）
 
 
@@ -128,9 +128,10 @@ def main():
         all_items = plan_combos(grp, look, ctx)
         assert all_items == [("E", "idle"), ("E", "attack"), ("SE", "idle"), ("SE", "attack"), ("SE", "dead")]
         assert plan_dirs_groups(all_items) == [("idle", ["E", "SE"]), ("attack", ["E", "SE"]), ("dead", ["SE"])]
-        assert dirs_path(out, NAME, "idle", 3, "png").name == "idle_全向_帧3.png"
+        assert dirs_path(out, NAME, "idle", 3, "png").name == "女侠客-501521005-待机-全向-帧3.png"
         assert [p.name for p in planned_dirs_paths(all_items, out, NAME, "png", 3)] == \
-            ["idle_全向_帧3.png", "attack_全向_帧3.png", "dead_全向_帧3.png"]
+            ["女侠客-501521005-待机-全向-帧3.png", "女侠客-501521005-攻击-全向-帧3.png",
+             "女侠客-501521005-死亡-全向-帧3.png"]
 
         # 不裁剪、不留间距：整条的宽 = 方向数 × 画布宽，第 k 格就是第 k 个方向的画面
         raw = ExportOptions(fmt="strip", background=None, crop_padding=None, dirs_frame=2)
@@ -145,8 +146,9 @@ def main():
                                 out / "blank", NAME)
         assert not rep_b.ok and "空帧" in rep_b.skipped[0][1], rep_b.skipped
         files = sorted(p.name for p in (out / "d" / NAME).iterdir())
-        assert files == ["attack_全向_帧3.png", "idle_全向_帧3.png"], files
-        strip = Image.open(out / "d" / NAME / "idle_全向_帧3.png").convert("RGBA")
+        assert files == sorted(["女侠客-501521005-攻击-全向-帧3.png",
+                                "女侠客-501521005-待机-全向-帧3.png"]), files
+        strip = Image.open(out / "d" / NAME / "女侠客-501521005-待机-全向-帧3.png").convert("RGBA")
         assert strip.size == (2 * 160, 160), strip.size
         e_img, why = _frame_at(grp, "E", "idle", 2, look, ctx, True, None)
         se_img, why2 = _frame_at(grp, "SE", "idle", 2, look, ctx, True, None)
@@ -180,7 +182,7 @@ def main():
         # 标注：每一格标方向名（位置在左上，不盖到内容）
         lab = dataclasses.replace(raw, label_lang="en")
         run_dirs_strips(grp, all_items, look, ctx, lab, out / "l", NAME, labels=True)
-        ls = Image.open(out / "l" / NAME / "idle_全向_帧3.png").convert("RGBA")
+        ls = Image.open(out / "l" / NAME / "女侠客-501521005-待机-全向-帧3.png").convert("RGBA")
         assert ls.tobytes() != strip.tobytes(), "标注后画面应不同"
         c0, c1 = ls.crop((0, 0, 160, 160)), ls.crop((160, 0, 320, 160))
         u0, u1 = strip.crop((0, 0, 160, 160)), strip.crop((160, 0, 320, 160))
@@ -189,7 +191,7 @@ def main():
         assert c0.crop((50, 30, 160, 160)).tobytes() == u0.crop((50, 30, 160, 160)).tobytes(), "标签之外不应改动"
         big = dataclasses.replace(lab, label_size=24)
         run_dirs_strips(grp, all_items, look, ctx, big, out / "l24", NAME, labels=True)
-        b24 = ink_box(Image.open(out / "l24" / NAME / "idle_全向_帧3.png").crop((0, 0, 50, 40)))
+        b24 = ink_box(Image.open(out / "l24" / NAME / "女侠客-501521005-待机-全向-帧3.png").crop((0, 0, 50, 40)))
         b12 = ink_box(c0, (0, 0, 50, 40))
         assert (b24[2] - b24[0]) > (b12[2] - b12[0]), "字号 24 的标签应比 12 的大"
         print("  ✓ 标注标的是方向名（E / SE），每一格都有；字号生效；标签之外不动")
@@ -225,7 +227,7 @@ def main():
             return frames_of[a], f"层-{d}-{a}"
         e_actions = [c[1] for c in all_items if c[0] == "E"]
         kw = dict(name="x", subtitle="E · idle · 6 帧", layers="层-E-idle", fps=12, default_dir=out / "dd",
-                  rel_path=f"{NAME}/E_idle", settings=settings, direction="E", action="idle",
+                  rel_path=f"{NAME}/{NAME}-待机", settings=settings, direction="E", action="idle",
                   scopes={"direction": 2, "all": 5}, showcase_actions=e_actions,
                   combos=all_items, describe=describe, frame_index=2)
 
@@ -242,16 +244,16 @@ def main():
         assert "E · attack · 4 帧" in d._sub_lbl.text(), d._sub_lbl.text()
         assert "层-E-attack" in d._layer_lbl.text(), d._layer_lbl.text()
         assert d.dirs_frame.maximum() == 4, "取哪一帧不应超过这个动画的帧数"
-        assert d.output_path().name == "E_attack.gif", d.output_path()
+        assert d.output_path().name == "女侠客-501521005-攻击.gif", d.output_path()
         assert "当前动画（E · attack）" in d._scope_radios["current"].text()
-        assert "E_attack.gif" in d.path_note.text()
+        assert "女侠客-501521005-攻击.gif" in d.path_note.text()
         # 换方向：动作尽量保持；这个方向多了一个 dead
         d.dir_combo.setCurrentIndex(d.dir_combo.findData("SE"))
         assert d.direction() == "SE" and d.action() == "attack", (d.direction(), d.action())
         assert [d.act_combo.itemText(i) for i in range(d.act_combo.count())] == ["idle", "attack", "dead"]
         assert set(d._sc_checks) == {"idle", "attack", "dead"}, "展示合集可勾选的动作应跟着方向变"
         assert "SE，3 个文件" in d._scope_radios["direction"].text(), d._scope_radios["direction"].text()
-        assert d.output_path().name == "SE_attack.gif"
+        assert d.output_path().name == "女侠客-501521005-攻击.gif"
         d.act_combo.setCurrentIndex(d.act_combo.findData("dead"))
         assert d.dirs_frame.maximum() == 1
         d.dir_combo.setCurrentIndex(d.dir_combo.findData("E"))              # E 没有 dead → 退回第一个动作
@@ -278,9 +280,9 @@ def main():
         assert d.sc_label.text() == "标出方向名"
         o = d.options()
         assert (o.strip_mode, o.dirs_frame, o.tag, o.label_text) == ("dirs", 2, "", "")
-        assert d.output_path().name == "idle_全向_帧3.png", d.output_path()
+        assert d.output_path().name == "女侠客-501521005-待机-全向-帧3.png", d.output_path()
         d.dirs_frame.setValue(5)
-        assert d.options().dirs_frame == 4 and d.output_path().name == "idle_全向_帧5.png"
+        assert d.options().dirs_frame == 4 and d.output_path().name == "女侠客-501521005-待机-全向-帧5.png"
         d._scope_radios["all"].setChecked(True)
         assert "共 3 个文件" in d.path_note.text(), d.path_note.text()
         d.strip_mode.setCurrentIndex(d.strip_mode.findData("frames"))
@@ -320,7 +322,7 @@ def main():
         assert d2.label_size.value() == 20 and d2.strip_mode.currentData() == "dirs", "字号和横条排法应被记住"
         d3 = ExportDialog(None, **{k: v for k, v in kw.items() if k not in ("combos", "describe")})
         assert d3.dir_combo is None and d3.act_combo is None, "不传 combos：没有方向 / 动作下拉框（兼容老用法）"
-        assert d3.output_path().name == "idle_全向_帧3.png" or d3.options().strip_mode == "dirs"
+        assert d3.output_path().name == "女侠客-501521005-待机-全向-帧3.png" or d3.options().strip_mode == "dirs"
         print("  ✓ 字号灰掉 / 生效 / 被记住；不传 combos 时兼容老用法")
 
         # ---------------- 5. 主窗口真实流程 ----------------
@@ -350,9 +352,9 @@ def main():
             win._start_batch_export(job, "current", items2, [c for c in items2 if c[0] == "E"], look2, ctx2,
                                     dopts, dest, tmp, sc_label=True, action="idle")
             assert settle(app, lambda: "rep" in got, 30), "导出应在 30 秒内结束"
-            f = dest / NAME / "idle_全向_帧3.png"
+            f = dest / NAME / "女侠客-501521005-待机-全向-帧3.png"
             assert f.exists(), list((dest / NAME).glob("*"))
-            assert [p.name for p in (dest / NAME).iterdir()] == ["idle_全向_帧3.png"], "只导出当前动作这一张"
+            assert [p.name for p in (dest / NAME).iterdir()] == ["女侠客-501521005-待机-全向-帧3.png"], "只导出当前动作这一张"
             assert Image.open(f).size == (2 * 160, 160), Image.open(f).size      # 2 个方向，每格是 160×160 的画布
             print(f"  ✓ 各方向拼一张（当前动作）：{f.name} {Image.open(f).size}")
 
@@ -361,7 +363,7 @@ def main():
             win._start_batch_export(job, "all", items2, [c for c in items2 if c[0] == "E"], look2, ctx2,
                                     dopts, dest2, tmp, action="idle")
             assert settle(app, lambda: "rep" in got, 30)
-            assert sorted(p.name for p in (dest2 / NAME).iterdir()) == ["attack_全向_帧3.png", "idle_全向_帧3.png"]
+            assert sorted(p.name for p in (dest2 / NAME).iterdir()) == sorted(["女侠客-501521005-攻击-全向-帧3.png", "女侠客-501521005-待机-全向-帧3.png"])
             print(f"  ✓ 整个角色：每个动作 1 张，{got['rep'].summary()}")
 
             # 弹窗里换了方向 / 动作：导出的是换了之后的
@@ -385,7 +387,7 @@ def main():
             win._start_export = lambda stack, opts, out_path, canvas_align: cap.update(stack=stack, out=out_path)
             win._on_export_requested()
             assert cap, "应走到单个导出"
-            assert cap["out"].name == f"{target[0]}_{target[1]}.gif", cap["out"]
+            assert cap["out"].name == f"{NAME}-{ {'idle': '待机', 'attack': '攻击'}[target[1]] }.gif", cap["out"]
             n_expect = {"idle": 6, "attack": 4}[target[1]]
             assert max(len(layer) for layer in cap["stack"].layers) == n_expect, "应是换了之后那个动画的叠层"
             if win.anim_view.current_index() == 2:

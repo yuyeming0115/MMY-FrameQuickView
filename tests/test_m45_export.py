@@ -156,7 +156,7 @@ def main():
             job = win._export_job()
             assert job is not None, "选中套装后应能导出"
             assert job["stack"].part_keys == win._layers_for_current()[3], "导出的叠层应和预览一致"
-            assert job["name"] == "501521005_女侠客", job["name"]
+            assert job["name"] == "女侠客-501521005", job["name"]
             print(f"  ✓ 按钮、Ctrl+E；叠层 {job['stack'].part_keys}；资源名 {job['name']}")
 
             # 弹窗：改选项 → 确定 → 新弹窗恢复

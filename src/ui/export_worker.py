@@ -64,11 +64,12 @@ class BatchExportWorker(QThread):
     def __init__(self, target, items: list, look: LookConfig, ctx: ComposeContext,
                  opts: ExportOptions, out_dir: Path, name: str, canvas_align: bool,
                  showcase: bool, parent=None, showcase_labels: bool = False, labels: bool = False,
-                 dirs_frame: int | None = None):
+                 dirs_frame: int | None = None, multi_dir: bool | None = None):
         super().__init__(parent)
         self._args = dict(target=target, items=items, look=look, ctx=ctx, opts=opts,
                           out_dir=Path(out_dir), name=name, canvas_align=canvas_align,
-                          showcase=showcase, showcase_labels=showcase_labels, labels=labels)
+                          showcase=showcase, showcase_labels=showcase_labels, labels=labels,
+                          multi_dir=multi_dir)
         # 不是 None = 「各方向拼一张」模式（横条图的另一种排法），帧号放在 opts.dirs_frame 里
         self._dirs_frame = dirs_frame
 

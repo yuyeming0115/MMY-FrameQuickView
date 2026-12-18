@@ -212,8 +212,8 @@ def _add_rows(dlg: "MultiExportDialog", form, where: str, side: _TargetPanel,
         ])
         form.addRow("文件整理", w)
         w, dlg._name_radios = _radio_row([
-            ("full", "ID + 中文名（如 501031001_昆仑剑侠「剑」武器_attack_SE）"),
-            ("id", "只用 ID（如 501031001_attack_SE）"),
+            ("full", "中文名 + ID（如 昆仑剑侠「剑」武器-501031001-攻击-SE）"),
+            ("id", "只用 ID（如 501031001-攻击-SE）"),
         ])
         form.addRow("文件名", w)
         dlg._skip_chk = QCheckBox("已存在的文件直接跳过（中途停了，再导出一次就只补没做完的）")

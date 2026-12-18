@@ -40,7 +40,7 @@ from src.core.template import load_templates
 assert not any(m.startswith("PySide6") for m in sys.modules), "导出核心不应导入 PySide6"
 
 CANVAS = (160, 160)
-NAME = "501521005_女侠客"
+NAME = "女侠客-501521005"
 RED = (255, 0, 0, 255)
 
 
@@ -187,11 +187,12 @@ def main():
         e_items = plan_combos(grp, look, ctx, "E")
 
         # 路径
-        assert item_path(out, NAME, "SE", "idle", "png", "_横条").name == "SE_idle_横条.png"
-        assert showcase_path(out, NAME, "E", "png", "_横条").name == "E_展示_横条.png"
+        assert item_path(out, NAME, "SE", "idle", "png", "_横条").name == "女侠客-501521005-待机_横条.png"
+        assert showcase_path(out, NAME, "E", "png", "_横条").name == "女侠客-501521005-展示_横条.png"
         assert [p.name for p in planned_paths(e_items, out, NAME, "png", False, "_横条")] == \
-            ["E_idle_横条.png", "E_attack_横条.png"]
-        assert [p.name for p in planned_paths(e_items, out, NAME, "png", True, "_横条")] == ["E_展示_横条.png"]
+            ["女侠客-501521005-待机_横条.png", "女侠客-501521005-攻击_横条.png"]
+        assert [p.name for p in planned_paths(e_items, out, NAME, "png", True, "_横条")] == \
+            ["女侠客-501521005-展示_横条.png"]
 
         # 同一份画面：用同样的裁剪导出 GIF，得到每个动作「每一格」该有多大（不同动作的内容范围不一样，要分开算）
         g = run_batch(grp, e_items, look, ctx, ExportOptions(fmt="gif"), out / "g", NAME)
@@ -200,11 +201,13 @@ def main():
                         out / "s", NAME)
         assert (len(rep.ok), len(rep.skipped), len(rep.failed)) == (4, 1, 0), rep.summary()
         files = sorted(p.name for p in (out / "s" / NAME).iterdir())
-        assert files == ["E_attack_横条.png", "E_idle_横条.png", "SE_attack_横条.png", "SE_idle_横条.png"], files
+        assert files == sorted(["女侠客-501521005-攻击-E_横条.png", "女侠客-501521005-待机-E_横条.png",
+                                "女侠客-501521005-攻击-SE_横条.png",
+                                "女侠客-501521005-待机-SE_横条.png"]), files
         iw, ih = cell_size["E · idle"]
         aw, ah = cell_size["E · attack"]
-        assert Image.open(out / "s" / NAME / "E_idle_横条.png").size == (6 * iw + 5 * 2, ih), "idle 6 帧"
-        assert Image.open(out / "s" / NAME / "E_attack_横条.png").size == (4 * aw + 3 * 2, ah), "attack 4 帧"
+        assert Image.open(out / "s" / NAME / "女侠客-501521005-待机-E_横条.png").size == (6 * iw + 5 * 2, ih), "idle 6 帧"
+        assert Image.open(out / "s" / NAME / "女侠客-501521005-攻击-E_横条.png").size == (4 * aw + 3 * 2, ah), "attack 4 帧"
         print(f"  ✓ 每个动作一张横条图：{rep.summary()}，尺寸 = 帧数×格宽+间距")
 
         # 展示合集横条 + 标注：只改每一段的第一格
@@ -214,8 +217,8 @@ def main():
         opts = ExportOptions(fmt="strip", background=None, gap=2, label_pos="tl", label_lang="en")
         run_batch(grp, e_items, look, ctx, opts, out / "sc0", NAME, showcase=True)
         run_batch(grp, e_items, look, ctx, opts, out / "sc1", NAME, showcase=True, labels=True)
-        a = Image.open(out / "sc0" / NAME / "E_展示_横条.png")
-        b = Image.open(out / "sc1" / NAME / "E_展示_横条.png")
+        a = Image.open(out / "sc0" / NAME / "女侠客-501521005-展示_横条.png")
+        b = Image.open(out / "sc1" / NAME / "女侠客-501521005-展示_横条.png")
         assert a.size == b.size == (10 * gw + 9 * 2, gh), (a.size, b.size)
         cell = lambda im, k: im.crop((k * (gw + 2), 0, k * (gw + 2) + gw, gh)).tobytes()
         assert cell(a, 0) != cell(b, 0), "idle 的第一格应有标签"
@@ -228,8 +231,8 @@ def main():
         plain = ExportOptions(fmt="pngseq", background=None, label_lang="en")
         run_batch(grp, e_items, look, ctx, plain, out / "ani0", NAME)
         run_batch(grp, e_items, look, ctx, plain, out / "ani1", NAME, labels=True)
-        f0 = sorted((out / "ani0" / NAME / "E_idle").glob("*.png"))
-        f1 = sorted((out / "ani1" / NAME / "E_idle").glob("*.png"))
+        f0 = sorted((out / "ani0" / NAME / "女侠客-501521005-待机").glob("*.png"))
+        f1 = sorted((out / "ani1" / NAME / "女侠客-501521005-待机").glob("*.png"))
         assert len(f0) == len(f1) == 6
         assert all(Image.open(a).tobytes() != Image.open(b).tobytes() for a, b in zip(f0, f1)), \
             "动画整段每一帧都应有标签（和不标注的版本逐帧不同）"
@@ -248,7 +251,7 @@ def main():
         settings = QSettings(str(ini), QSettings.IniFormat)
         default_dir = out / "default_dir"
         kw = dict(name="x", subtitle="E · idle · 6 帧", layers="身体", fps=12, default_dir=default_dir,
-                  rel_path=f"{NAME}/E_idle", settings=settings, direction="E", action="idle",
+                  rel_path=f"{NAME}/{NAME}-待机", settings=settings, direction="E", action="idle",
                   scopes={"direction": 2, "all": 5}, showcase_actions=["idle", "attack"])
 
         def indicator_stats(widget, span=22):
@@ -315,10 +318,11 @@ def main():
         assert d5.gap.isVisibleTo(d5) and d5._gap_row_label.isVisibleTo(d5)
         assert not d5.fps.isEnabled() and not d5.loop.isEnabled(), "横条图没有帧率和循环"
         assert d5.options().ext == "png" and d5.options().tag == "_横条"
-        assert d5.output_path().name == "E_idle_横条.png", d5.output_path()
-        assert "E_idle_横条.png" in d5.path_note.text()
+        assert d5.output_path().name == "女侠客-501521005-待机_横条.png", d5.output_path()
+        assert "女侠客-501521005-待机_横条.png" in d5.path_note.text()
         d5.fmt.setCurrentIndex(d5.fmt.findData("gif"))
-        assert d5.fps.isEnabled() and not d5.gap.isVisibleTo(d5) and d5.output_path().name == "E_idle.gif"
+        assert d5.fps.isEnabled() and not d5.gap.isVisibleTo(d5) and \
+            d5.output_path().name == "女侠客-501521005-待机.gif"
         # 标注：勾选后位置/语言才能选
         d5.sc_label.setChecked(False)
         assert not d5.label_pos.isEnabled() and not d5.label_lang.isEnabled()
@@ -384,7 +388,7 @@ def main():
                                     ExportOptions(fmt="strip", background=None, gap=0, label_lang="en"),
                                     dest, tmp, sc_actions=["attack"], sc_label=True)
             assert settle(app, lambda: "rep" in got, 30)
-            f = dest / NAME / "E_展示_横条.png"
+            f = dest / NAME / "女侠客-501521005-展示_横条.png"
             assert f.exists(), list((dest / NAME).glob("*"))
             assert Image.open(f).width % 4 == 0, "只选了 attack（4 帧），宽度应是 4 个格子"
             print(f"  ✓ 展示合集横条（只选 attack）：{Image.open(f).size}")

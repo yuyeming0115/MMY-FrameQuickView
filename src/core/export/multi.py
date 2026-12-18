@@ -104,14 +104,16 @@ def planned_outputs(targets: list[MultiTarget], opts: ExportOptions, scope: str,
     names = resolved_names(targets, short)
     paths: list[Path] = []
     for t, name in zip(targets, names):
+        all_items = filter_combos(t.combos, dirs, actions)
+        multi_dir = len({d for d, _ in all_items}) > 1
         for kind, items, _n in plan_units(t, opts, scope, dirs, actions):
             if kind == "dirs":
                 paths += [dirs_path(out_dir, name, a, max(0, opts.dirs_frame) + 1, "png", flat)
                           for a, _ds in plan_dirs_groups(items)]
             elif kind == "showcase":
-                paths.append(showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat))
+                paths.append(showcase_path(out_dir, name, items[0][0], opts.ext, opts.tag, flat, multi_dir))
             else:
-                paths += [item_path(out_dir, name, d, a, opts.ext, opts.tag, flat) for d, a in items]
+                paths += [item_path(out_dir, name, d, a, opts.ext, opts.tag, flat, multi_dir) for d, a in items]
     return paths
 
 
@@ -155,6 +157,8 @@ def run_multi(targets: list[MultiTarget], ctx: "compose.ComposeContext", opts: E
         if not units:
             rep.skipped.append((who, "没有可导出的方向×动作（被筛选掉了，或者资源里没有）"))
             continue
+        all_items = filter_combos(t.combos, dirs, actions)
+        multi_dir = len({d for d, _ in all_items}) > 1
         try:
             look = look_for(t) if look_for is not None else default_look()
         except Exception as e:                                   # 这个角色的叠层都拿不到：记下，继续下一个
@@ -180,6 +184,7 @@ def run_multi(targets: list[MultiTarget], ctx: "compose.ComposeContext", opts: E
                     sub = run_batch(t.target, items, look, ctx, opts, out_dir, name,
                                     canvas_align=canvas_align, showcase=(kind == "showcase"),
                                     labels=labels, flat=flat, skip_existing=skip_existing,
+                                    multi_dir=multi_dir,
                                     progress=sub_progress, should_stop=should_stop)
             except Exception as e:                               # 单个角色出错不拖累后面的
                 rep.failed.append((who, f"{type(e).__name__}: {e}"))
