@@ -634,6 +634,7 @@ class PartToggles(QFrame):
     fx_dressed = Signal(str)      # M26：穿戴特效 key（"" = 不穿戴）
     wing_dressed = Signal(str)    # M28：穿戴翅膀 key（"" = 不穿戴）
     look_dressed = Signal(str, str)  # M38：(部位槽位 body/hair/weapon, 形象组 key；"" = 脱下)
+    mount_dressed = Signal(str)    # M54：穿戴坐骑组 key（"" = 不穿/关闭）
     scale_changed = Signal(str, float)  # M48：(部件 key, 缩放系数) 右键菜单改了层缩放
 
     def __init__(self, parent=None):
@@ -683,6 +684,9 @@ class PartToggles(QFrame):
             "穿戴头发", lambda i: self.look_dressed.emit("hair", self._hair_combo.itemData(i) or ""))
         self._weapon_label, self._weapon_combo = add_wear_row(
             "穿戴武器", lambda i: self.look_dressed.emit("weapon", self._weapon_combo.itemData(i) or ""))
+        # M54：穿戴坐骑——骑乘动作（ride_idle / ride_run）时叠所选坐骑，选「无」= 关闭
+        self._mount_label, self._mount_combo = add_wear_row(
+            "穿戴坐骑", lambda i: self.mount_dressed.emit(self._mount_combo.itemData(i) or ""))
 
         # 按钮列表滚动区：高度受限时出现滚动条，按钮不再溢出裁剪
         self._scroll = QScrollArea()
@@ -752,6 +756,10 @@ class PartToggles(QFrame):
         """M38：设置「穿戴武器」下拉框。"""
         self._set_wear_library(self._weapon_label, self._weapon_combo, items, current)
 
+    def set_mount_library(self, items: list[tuple[str, str]], current: str = "") -> None:
+        """M54：设置「穿戴坐骑」下拉框。items = [(坐骑组 key, 显示名), ...]。"""
+        self._set_wear_library(self._mount_label, self._mount_combo, items, current)
+
     def _on_fx_changed(self, index: int) -> None:
         """特效下拉框切换 → 发出穿戴信号（重建期间被 blockSignals 屏蔽）。"""
         if index < 0:
@@ -800,13 +808,15 @@ class PartToggles(QFrame):
     def wear_selector_count(self) -> int:
         """M28：可见的穿戴下拉框数量（供 _reposition_toggles 计算面板高度）。"""
         return sum(1 for c in (self._fx_combo, self._wing_combo, self._body_combo,
-                               self._hair_combo, self._weapon_combo) if c.isVisible())
+                               self._hair_combo, self._weapon_combo,
+                               self._mount_combo) if c.isVisible())
 
     def wear_selector_hint_width(self) -> int:
         """M28：可见穿戴下拉框的最大建议宽度（供 _reposition_toggles 算面板宽度）。"""
         ws = [c.sizeHint().width() for c in (self._fx_combo, self._wing_combo,
                                              self._body_combo, self._hair_combo,
-                                             self._weapon_combo) if c.isVisible()]
+                                             self._weapon_combo,
+                                             self._mount_combo) if c.isVisible()]
         return max(ws) if ws else 0
 
     def set_parts(self, parts: dict[str, str], hidden: set[str],
@@ -1222,7 +1232,7 @@ class AnimView(QFrame):
         tog.setMaximumWidth(16777215)                 # 取消浮动时 setFixedSize 留下的固定宽度
         # 下拉框按内容自动撑宽会把右栏撑出横向滚动，改成「最少显示 8 个字、多余的省略」
         for combo in (tog._fx_combo, tog._wing_combo, tog._body_combo,
-                      tog._hair_combo, tog._weapon_combo):
+                      tog._hair_combo, tog._weapon_combo, tog._mount_combo):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(8)
         self._dock_placeholder = QLabel("当前选中的是单个部件，没有可开关的叠层。\n（在左栏点组头，可看叠层和穿戴效果）")
@@ -1435,6 +1445,15 @@ class AnimView(QFrame):
     def set_weapon_library(self, items: list[tuple[str, str]], current: str = "") -> None:
         """M38：把可穿戴的武器（weapon）形象组灌进下拉框。"""
         self._toggles.set_weapon_library(items, current)
+        self._reposition_toggles()
+
+    def mount_dressed_signal(self):
+        """M54：暴露 mount_dressed 信号供上层连接（穿戴坐骑切换）。"""
+        return self._toggles.mount_dressed
+
+    def set_mount_library(self, items: list[tuple[str, str]], current: str = "") -> None:
+        """M54：把可穿戴的坐骑组列表灌进「穿戴坐骑」下拉框；空列表则隐藏。"""
+        self._toggles.set_mount_library(items, current)
         self._reposition_toggles()
 
     def show_sequence(

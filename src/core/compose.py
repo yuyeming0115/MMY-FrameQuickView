@@ -72,6 +72,8 @@ class LookConfig:
         - 值为 ""           → 用户明确选了「无」（脱下），不再自动推断
         - 值为某个组 key    → 穿这个；如果这个组在当前目录里已经不存在，回退自动推断
     wing / fx：穿戴的翅膀 / 特效资源名，"" = 不穿
+    mount：M54 坐骑选择——None = 没记住（默认坐骑，旧行为）；"" = 选「无」关闭；
+        组 key = 指定坐骑（已失效则回退默认坐骑）。只在骑乘动作生效
     hidden_parts：显示层里被关掉的部件 key（和 toggle_key() 的结果对应）
     fx_offset_of：查某个特效的手动微调偏移的函数，(资源名) → (dx, dy)
         用函数而不是字典：偏移存在 QSettings 里，用到哪个才读哪个，和原来的行为一致
@@ -82,6 +84,7 @@ class LookConfig:
     dressed_look: dict = field(default_factory=dict)
     wing: str = ""
     fx: str = ""
+    mount: str | None = None
     hidden_parts: set = field(default_factory=set)
     fx_offset_of: Callable[[str], tuple] = lambda _key: (0, 0)
     layer_scale_of: Callable[[str], float] = lambda _key: 1.0
@@ -327,21 +330,63 @@ def _dressed_look_entries(grp, display, direction, action, look, ctx) -> list:
     return out
 
 
+def _is_mount_group(g) -> bool:
+    """M54：是否坐骑组——常规组（非特效/套装/变体）、含 ride_front / ride_back 部件。"""
+    if g.is_flat or g.is_outfit or g.is_variant:
+        return False
+    return any(p.part in ("ride_front", "ride_back") for p in g.parts)
+
+
 def default_mount_group(ctx: ComposeContext):
     """默认坐骑组：ctx.groups 里第一个坐骑组（按扫描顺序，当前数据为 50302301 开明兽）。
 
     坐骑组判定只看部件结构（含 ride_front / ride_back），不看 ID 前缀。
     """
     for g in ctx.groups:
-        if g.is_flat or g.is_outfit or g.is_variant:
-            continue
-        if any(p.part in ("ride_front", "ride_back") for p in g.parts):
+        if _is_mount_group(g):
             return g
     return None
 
 
-def _mount_entries(grp, display, direction, action, ctx, entries) -> list:
-    """骑乘动作自动叠上默认坐骑（旧版规范）：主角的 ride_idle / ride_run 带坐骑。
+def mount_library(ctx: ComposeContext) -> list[tuple[str, str]]:
+    """M54：可穿戴的坐骑组列表 [(组key, 显示名)]，供右栏「穿戴坐骑」下拉。"""
+    return [(g.key, look_group_label(g, ctx)) for g in ctx.groups if _is_mount_group(g)]
+
+
+def resolve_mount(grp: "IdGroup", look: LookConfig, ctx: ComposeContext):
+    """M54：这个组骑乘时实际要叠的坐骑组；None = 不叠坐骑。
+
+    look.mount 语义：
+    - None（没记住）→ 默认坐骑（旧版行为）
+    - ""（选「无」）→ 关闭坐骑
+    - 组 key → 选中的坐骑（若该组在当前目录已不存在，回退默认坐骑）
+    坐骑组自身不叠坐骑。
+    """
+    val = look.mount
+    if val == "":
+        return None
+    mg = group_by_key(val, ctx) if val else None
+    if mg is None or not _is_mount_group(mg):
+        mg = default_mount_group(ctx)
+    if mg is None or (grp is not None and mg.key == grp.key):
+        return None
+    return mg
+
+
+def effective_mount_key(grp: "IdGroup", look: LookConfig, ctx: ComposeContext) -> str:
+    """M54：UI 下拉显示用——这个组当前实际生效的坐骑组 key（无则 ""）。
+
+    与 build_stack 同一口径：只有模块化角色（显示部件含 body/hair/weapon）才叠坐骑；
+    坐骑组、纯 ID 整包资源、翅膀/特效等非模块化组始终返回 ""。
+    """
+    if grp is None or not is_modular_look(display_parts(grp, ctx)):
+        return ""
+    mg = resolve_mount(grp, look, ctx)
+    return mg.key if mg is not None else ""
+
+
+def _mount_entries(grp, display, direction, action, look, ctx, entries) -> list:
+    """M54：骑乘动作叠当前坐骑（默认 / 用户选择的，或选「无」关闭）。
 
     只在模块化角色（body/hair/weapon）且当前动作确实有角色帧时追加；
     坐骑自己的组（没有 body/hair/weapon）不会再叠坐骑。
@@ -351,8 +396,8 @@ def _mount_entries(grp, display, direction, action, ctx, entries) -> list:
         return []
     if not is_modular_look(display) or not any(e[1] for e in entries):
         return []
-    mg = default_mount_group(ctx)
-    if mg is None or mg.key == grp.key:
+    mg = resolve_mount(grp, look, ctx)
+    if mg is None:
         return []
     out: list = []
     tpl = ctx.tpl
@@ -482,7 +527,7 @@ def build_stack(target, direction: str, action: str,
             rank = (0, tpl.layer_rank(p.part))
         entries.append((rank, ad.frames if ad else [], p.is_flat, key, p.name))
     entries.extend(_dressed_look_entries(grp, display, direction, action, look, ctx))
-    entries.extend(_mount_entries(grp, display, direction, action, ctx, entries))
+    entries.extend(_mount_entries(grp, display, direction, action, look, ctx, entries))
     entries.sort(key=lambda e: e[0])          # 稳定排序：同一排序键保持原先后顺序
 
     for idx, (_rank, frames, is_flat, key, scale_key) in enumerate(entries):
