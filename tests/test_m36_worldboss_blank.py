@@ -216,11 +216,11 @@ def _gui_tests(g4, gw, wb, plain, blank, g16):
 
     # --- 主窗口端到端：拖入根目录 → 选中 504004 组 → 等空帧线程 → 状态栏 ⚠ 空帧 ---
     print("== 10. 主窗口端到端（offscreen） ==")
-    from PySide6.QtCore import QSettings
+    from tests._settings_isolation import isolate_settings
+    settings = isolate_settings("m36")()   # 临时 ini（不碰真实注册表）
     from src.app import MainWindow
-    # M29 会把 last/folder、last/selection 持久化到 QSettings（跨进程）；
-    # 先快照、结束恢复，避免污染真实环境 / 后续 smoke 测试。
-    settings = QSettings("MMY", "FrameQuickView")
+    # M29 会把 last/folder、last/selection 持久化到 QSettings；
+    # 这里读写的是临时 ini，结束恢复逻辑保留也无害。
     saved_qs = {k: settings.value(k) for k in ("last/folder", "last/selection",
                                                "display/layer_panel")}
     settings.setValue("display/layer_panel", True)   # 面板开关测试从确定态开始

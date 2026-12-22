@@ -47,10 +47,9 @@ def make_act(root: Path, name: str, direction: str, action: str, n: int = 2) -> 
         make_png(d / f"{i:04d}.png")
 
 
-QSettings.setPath(QSettings.IniFormat, QSettings.UserScope,
-                  str(Path(tempfile.mkdtemp()) / "settings"))
-QSettings.setDefaultFormat(QSettings.IniFormat)
-QSettings("MMY", "FrameQuickView").clear()
+from tests._settings_isolation import isolate_settings
+S = isolate_settings("m33")   # 临时 ini；同时重定向 MainWindow（不碰真实注册表）
+S().clear()
 
 tmp = Path(tempfile.mkdtemp())
 try:

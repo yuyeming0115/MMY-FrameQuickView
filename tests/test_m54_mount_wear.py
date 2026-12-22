@@ -27,7 +27,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
@@ -82,7 +82,6 @@ def _settle(app, win):
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="m54_"))
-    qs_dir = Path(tempfile.mkdtemp(prefix="m54_qs_"))
     try:
         build_tree(tmp)
         r = scan_root(tmp, TPL)
@@ -176,10 +175,10 @@ def main():
         print("  ✓ composite_layers 普通层偏移生效：蓝块 +5,+3，原位露出红块")
 
         print("== 2. GUI：穿戴坐骑下拉、切换、关闭、分组记忆 ==")
-        QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(qs_dir))
-        QSettings.setDefaultFormat(QSettings.IniFormat)
+        from tests._settings_isolation import isolate_settings
+        S = isolate_settings("m54")   # 临时 ini；同时重定向 MainWindow（不碰真实注册表）
         app = QApplication.instance() or QApplication([])
-        settings = QSettings("MMY", "FrameQuickView")
+        settings = S()
         settings.clear()
         settings.sync()
         from src.app import MainWindow
@@ -289,7 +288,6 @@ def main():
         print("\nALL M54 PASS")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        shutil.rmtree(qs_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

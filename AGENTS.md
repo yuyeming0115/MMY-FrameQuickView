@@ -265,6 +265,20 @@ MMY-FrameQuickView/
 - 用户确认后才执行合并操作
 - 合并后及时更新相关开发文档
 
+### 测试 QSettings 隔离（必读，2026-12-22 事故）
+
+- ⚠ Qt6 在 Windows 上：`QSettings("MMY", "FrameQuickView")` 双参构造**固定走注册表**
+  （NativeFormat）；`QSettings.setDefaultFormat(IniFormat)` / `setPath(IniFormat, ...)`
+  对它无效。测试里直接 `.clear()` / 写值会改用户的真实配置（曾清空快捷钉固目录、布局等）。
+- 所有 GUI/设置相关测试统一用 `tests/_settings_isolation.py`：
+  ```python
+  from tests._settings_isolation import isolate_settings
+  S = isolate_settings("mXX")    # 临时 ini + 重定向 src.app.QSettings
+  settings = S()                 # 断言/清空只动临时 ini
+  win = MainWindow()
+  ```
+  不要在测试里直接写 `QSettings("MMY", "FrameQuickView")`。
+
 ### Git 操作注意事项（本机环境）
 
 - 所有 `git commit/push` 需在非沙箱模式执行（沙箱 overlay 会回滚 `.git/refs`）

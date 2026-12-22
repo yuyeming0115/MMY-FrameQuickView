@@ -21,7 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from src.app import MainWindow
@@ -50,9 +50,8 @@ def main():
     make_part(tmp, "50112151_body")
     make_part(tmp, "50112151_weapon")
 
-    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp / "settings"))
-    QSettings.setDefaultFormat(QSettings.IniFormat)
-    S = lambda: QSettings("MMY", "FrameQuickView")  # 与 MainWindow 同一存储
+    from tests._settings_isolation import isolate_settings
+    S = isolate_settings("m29")   # 临时 ini；同时重定向 MainWindow（不碰真实注册表）
 
     # 1) 首次启动（无记忆）：load_result 自动选中第一项 → 按钮直接可用
     S().clear()

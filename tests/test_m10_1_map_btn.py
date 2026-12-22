@@ -10,6 +10,9 @@ import os, sys, io
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, '.')
 
+from tests._settings_isolation import isolate_settings
+_S = isolate_settings("m10_1")
+
 from pathlib import Path
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QFileDialog
