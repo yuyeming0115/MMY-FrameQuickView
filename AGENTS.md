@@ -55,7 +55,10 @@
   `无` + 全部坐骑组（含 `ride_front`/`ride_back` 的常规组，排除套装/变体/特效）；
   未选择时保持旧行为自动使用默认坐骑（扫描顺序第一个坐骑组），选「无」关闭，选其他坐骑切换；
   仅在骑乘动作 `ride_idle` / `ride_run` 生效；按主角组 key 记忆（QSettings
-  `layering/dressed_mount/{组key}`，空串 = 明确关闭）；预览与导出共用同一套配方
+  `layering/dressed_mount/{组key}`，空串 = 明确关闭）；预览与导出共用同一套配方。
+  坐骑位置可调：`Ctrl+Shift+方向键` 整组微调（无特效层时 `Ctrl+方向键` 也可），
+  按「主角组 × 坐骑组」记 QSettings `layering/mount_offset/{组key}|{坐骑key}`。
+  穿戴下拉统一屏蔽鼠标滚轮（防右栏滚动误切选项；滚轮仍滚动面板）
 
 ## 技术栈
 

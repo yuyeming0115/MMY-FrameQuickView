@@ -74,6 +74,8 @@ class LookConfig:
     wing / fx：穿戴的翅膀 / 特效资源名，"" = 不穿
     mount：M54 坐骑选择——None = 没记住（默认坐骑，旧行为）；"" = 选「无」关闭；
         组 key = 指定坐骑（已失效则回退默认坐骑）。只在骑乘动作生效
+    mount_offset：M54b 坐骑整组偏移（dx, dy）——由 app 按「主角组 × 坐骑组」查
+        QSettings 后填入；叠加到坐骑全部层（含影子/ride_back/ride_front）
     hidden_parts：显示层里被关掉的部件 key（和 toggle_key() 的结果对应）
     fx_offset_of：查某个特效的手动微调偏移的函数，(资源名) → (dx, dy)
         用函数而不是字典：偏移存在 QSettings 里，用到哪个才读哪个，和原来的行为一致
@@ -85,6 +87,7 @@ class LookConfig:
     wing: str = ""
     fx: str = ""
     mount: str | None = None
+    mount_offset: tuple = (0, 0)
     hidden_parts: set = field(default_factory=set)
     fx_offset_of: Callable[[str], tuple] = lambda _key: (0, 0)
     layer_scale_of: Callable[[str], float] = lambda _key: 1.0
@@ -95,11 +98,13 @@ class LayerStack:
     """一个方向×动作的叠层配方（字段和 SequenceRender / DecodeWorker 的参数一一对应）。"""
     layers: list = field(default_factory=list)          # 每层的帧文件列表，下标 0 = 最底层
     flat_mask: list = field(default_factory=list)       # True = 特效层（按层自身范围居中）
-    fx_offsets: dict = field(default_factory=dict)      # {层下标: (dx, dy)}，只有特效层有
+    fx_offsets: dict = field(default_factory=dict)      # {层下标: (dx, dy)}：特效偏移 + M54b 坐骑整组偏移
     part_keys: list = field(default_factory=list)       # 每层的名字，和 layers 严格同序
     fx_layer_indices: set = field(default_factory=set)  # 可以 Ctrl+方向键微调的层（不含穿戴翅膀，M28）
     layer_scales: dict = field(default_factory=dict)    # M48：{层下标: 缩放系数}，只记 != 1.0 的非特效层
     scale_keys: list = field(default_factory=list)      # M48：每层的缩放 key（资源名），和 layers 严格同序
+    mount_layer_indices: set = field(default_factory=set)  # M54b：坐骑组各层下标（整组同移）
+    mount_offset_token: str = ""                        # M54b：偏移记忆 key（主角组key|坐骑组key）
 
     def as_tuple(self) -> tuple:
         """旧接口的返回格式 (layers, flat_mask, fx_offsets, part_keys)。
@@ -385,20 +390,21 @@ def effective_mount_key(grp: "IdGroup", look: LookConfig, ctx: ComposeContext) -
     return mg.key if mg is not None else ""
 
 
-def _mount_entries(grp, display, direction, action, look, ctx, entries) -> list:
+def _mount_entries(grp, display, direction, action, look, ctx, entries) -> tuple[list, str]:
     """M54：骑乘动作叠当前坐骑（默认 / 用户选择的，或选「无」关闭）。
 
     只在模块化角色（body/hair/weapon）且当前动作确实有角色帧时追加；
     坐骑自己的组（没有 body/hair/weapon）不会再叠坐骑。
     坐骑部件和角色一起按 layer_order 排序：坐骑影子/ride_back 在下、ride_front 在上。
+    返回 (entries, 生效坐骑组 key)；没叠坐骑时 key 为空串。
     """
     if action not in RIDE_ACTIONS or ctx.tpl is None:
-        return []
+        return [], ""
     if not is_modular_look(display) or not any(e[1] for e in entries):
-        return []
+        return [], ""
     mg = resolve_mount(grp, look, ctx)
     if mg is None:
-        return []
+        return [], ""
     out: list = []
     tpl = ctx.tpl
     for p in render_parts(mg):
@@ -412,7 +418,7 @@ def _mount_entries(grp, display, direction, action, look, ctx, entries) -> list:
         else:
             rank = (0, tpl.layer_rank(p.part))
         out.append((rank, ad.frames, p.is_flat, p.name, p.name))
-    return out
+    return out, mg.key
 
 
 # =====================================================================
@@ -527,7 +533,9 @@ def build_stack(target, direction: str, action: str,
             rank = (0, tpl.layer_rank(p.part))
         entries.append((rank, ad.frames if ad else [], p.is_flat, key, p.name))
     entries.extend(_dressed_look_entries(grp, display, direction, action, look, ctx))
-    entries.extend(_mount_entries(grp, display, direction, action, look, ctx, entries))
+    mount_entries, mount_key = _mount_entries(grp, display, direction, action, look, ctx, entries)
+    mount_names = {e[4] for e in mount_entries}       # 坐骑部件资源名，区分偏移归属
+    entries.extend(mount_entries)
     entries.sort(key=lambda e: e[0])          # 稳定排序：同一排序键保持原先后顺序
 
     for idx, (_rank, frames, is_flat, key, scale_key) in enumerate(entries):
@@ -537,9 +545,20 @@ def build_stack(target, direction: str, action: str,
         stack.scale_keys.append(scale_key)
         if is_flat:
             stack.fx_offsets[idx] = look.fx_offset_of(key)
+        if scale_key in mount_names:          # M54b：坐骑整组偏移（含非 flat 层）
+            mdx, mdy = look.mount_offset
+            if mdx or mdy:
+                udx, udy = stack.fx_offsets.get(idx, (0, 0))
+                stack.fx_offsets[idx] = (udx + mdx, udy + mdy)
+            stack.mount_layer_indices.add(idx)
+    if mount_names and mount_key:
+        stack.mount_offset_token = f"{grp.key}|{mount_key}"
     # M28：记录「真正的特效层」下标（组内 flat 部件）——穿戴的翅膀虽也是
     # flat 层，但按 (方向,动作) 取帧、对齐本就准确，不参与 Ctrl+方向键微调。
-    stack.fx_layer_indices = {i for i, f in enumerate(stack.flat_mask) if f}
+    # M54b：坐骑层即使 flat 也由坐骑偏移管，不当特效微调目标。
+    stack.fx_layer_indices = {
+        i for i, f in enumerate(stack.flat_mask) if f
+    } - stack.mount_layer_indices
     # M28：先追加穿戴的翅膀（在角色之上）→ 再追加穿戴特效（置顶最上层）
     _append_dressed_part(stack, grp, look.wing, ctx.wing_by_key, direction, action, look)
     idx = _append_dressed_part(stack, grp, look.fx, ctx.fx_by_key, direction, action, look)

@@ -10,6 +10,10 @@
 6. GUI：模块化角色显示「穿戴坐骑」下拉（无 + 坐骑列表，默认回显默认坐骑）；
    切换下拉 → 预览层切换 + QSettings layering/dressed_mount/<组key> 记忆；
    选「无」→ 关闭；不同主角组各自记忆；坐骑等非模块化组不显示该下拉
+7. 坐骑整组偏移：build_stack 给坐骑 3 层写 mount_offset + 标记层下标；
+   composite_layers 普通层偏移渲染生效；GUI Ctrl+Shift+方向键 / 无特效时 Ctrl+方向键
+   微调并持久化 layering/mount_offset/<主角key>|<坐骑key>
+8. 穿戴下拉屏蔽鼠标滚轮：滚轮事件 ignore（不改选项、让父滚动区接手）
 
 运行：python tests/test_m54_mount_wear.py
 """
@@ -23,10 +27,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from src.core import compose
+from src.core.imageops import composite_layers
 from src.core.namemap import NameMap
 from src.core.scanner import scan_root
 from src.core.template import load_templates
@@ -128,6 +134,47 @@ def main():
         assert compose.effective_mount_key(mb, compose.LookConfig(), ctx) == ""
         print("  ✓ effective_mount_key（默认 / 关闭 / 指定 / 坐骑自身）")
 
+        print("== 1b. compose / 渲染：坐骑整组偏移（影子 + 前后层同移） ==")
+        look_off = compose.LookConfig(mount="503198", mount_offset=(7, -3))
+        st_off = compose.build_stack(hero, "SE", "ride_idle", look_off, ctx)
+        mi = st_off.mount_layer_indices
+        assert len(mi) == 3, f"坐骑 3 层（shadow/ride_back/ride_front）都应可偏移: {mi}"
+        assert set(st_off.fx_offsets) == mi, f"只坐骑层带偏移: {st_off.fx_offsets}"
+        assert all(st_off.fx_offsets[i] == (7, -3) for i in mi)
+        assert st_off.mount_offset_token == "501001|503198", st_off.mount_offset_token
+        assert not any(st_off.flat_mask[i] for i in mi), "坐骑层是普通层（画布对齐）"
+        st_zero = compose.build_stack(hero, "SE", "ride_idle",
+                                      compose.LookConfig(mount="503198"), ctx)
+        assert st_zero.mount_layer_indices and st_zero.fx_offsets == {}, \
+            f"偏移 0 时不写 fx_offsets: {st_zero.fx_offsets}"
+        st_none = compose.build_stack(hero, "SE", "ride_idle",
+                                      compose.LookConfig(mount=""), ctx)
+        assert st_none.mount_layer_indices == set() and st_none.mount_offset_token == ""
+        print(f"  ✓ build_stack 坐骑层偏移 {mi} = (7,-3)，offset token={st_off.mount_offset_token}")
+
+        # 渲染验证：普通层 offset 生效（第二层蓝块从 (8,8) 平移到 (13,11)）
+        rbase = tmp / "render_base.png"
+        rmount = tmp / "render_mount.png"
+        im = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        for y in range(8, 12):
+            for x in range(8, 12):
+                im.putpixel((x, y), (255, 0, 0, 255))
+        im.save(rbase)
+        im2 = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        for y in range(8, 12):
+            for x in range(8, 12):
+                im2.putpixel((x, y), (0, 0, 255, 255))
+        im2.save(rmount)
+        img0 = composite_layers([rbase, rmount], (0, 0, 20, 20), [False, False],
+                                None, full_canvas=True)
+        assert img0.getpixel((9, 9)) == (0, 0, 255, 255), "无偏移时坐骑盖住角色"
+        img1 = composite_layers([rbase, rmount], (0, 0, 20, 20), [False, False],
+                                {1: (5, 3)}, full_canvas=True)
+        assert img1.getpixel((9, 9)) == (255, 0, 0, 255), "偏移后露出角色"
+        assert img1.getpixel((14, 12)) == (0, 0, 255, 255), "坐骑平移到 (13,11) 起"
+        assert img1.getpixel((10, 10)) == (255, 0, 0, 255), "原位蓝块移走，露出红块"
+        print("  ✓ composite_layers 普通层偏移生效：蓝块 +5,+3，原位露出红块")
+
         print("== 2. GUI：穿戴坐骑下拉、切换、关闭、分组记忆 ==")
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(qs_dir))
         QSettings.setDefaultFormat(QSettings.IniFormat)
@@ -166,6 +213,45 @@ def main():
             assert not any(k.startswith("503099_") for k in keys1), f"不应残留开明兽: {keys1}"
             assert settings.value("layering/dressed_mount/501001", "", type=str) == "503198"
             print(f"  ✓ 下拉切换 → 预览叠朱雀，QSettings 记忆 503198: {keys1}")
+
+            # M54b：穿戴下拉屏蔽滚轮（滚轮不应改选项、让右栏滚动）
+            from src.ui.anim_view import _NoWheelCombo
+            for combo in (tog._fx_combo, tog._wing_combo, tog._mount_combo,
+                          tog._body_combo, tog._hair_combo, tog._weapon_combo):
+                assert isinstance(combo, _NoWheelCombo), "穿戴下拉应屏蔽滚轮"
+            mi_before = tog._mount_combo.currentIndex()
+            assert mi_before == idx, f"当前应为朱雀: {mi_before}"
+            wev = QWheelEvent(
+                QPointF(tog._mount_combo.rect().center()),
+                QPointF(tog._mount_combo.mapToGlobal(tog._mount_combo.rect().center())),
+                QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                Qt.NoScrollPhase, False)
+            tog._mount_combo.wheelEvent(wev)
+            assert tog._mount_combo.currentIndex() == mi_before, "滚轮不应改变穿戴选项"
+            assert not wev.isAccepted(), "滚轮事件应 ignore，让父滚动区接管"
+            print("  ✓ 穿戴下拉屏蔽滚轮：选项不变、事件 ignore 冒泡滚动")
+
+            # M54b：Ctrl+Shift+方向键微调坐骑整组；无特效时 Ctrl+方向键也调坐骑
+            win.anim_view.keyPressEvent(QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key_Right,
+                Qt.ControlModifier | Qt.ShiftModifier))
+            win.anim_view._flush_fx_offset()
+            _settle(app, win)
+            assert settings.value("layering/mount_offset/501001|503198", "", type=str) == "5,0", \
+                settings.value("layering/mount_offset/501001|503198", "", type=str)
+            _layers, _fmo, offs, keys_off = win._layers_for_current()
+            m_idx = [i for i, k in enumerate(keys_off) if k.startswith("503198_")]
+            assert m_idx and all(offs.get(i) == (5, 0) for i in m_idx), \
+                f"坐骑层应统一偏移 (5,0): {m_idx} {offs}"
+            win.anim_view.keyPressEvent(QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key_Up, Qt.ControlModifier))
+            win.anim_view._flush_fx_offset()
+            _settle(app, win)
+            assert settings.value("layering/mount_offset/501001|503198", "", type=str) == "5,-5"
+            _layers, _fmo, offs, keys_off = win._layers_for_current()
+            m_idx = [i for i, k in enumerate(keys_off) if k.startswith("503198_")]
+            assert m_idx and all(offs.get(i) == (5, -5) for i in m_idx), offs
+            print(f"  ✓ Ctrl+Shift+→ / Ctrl+↑ 调坐骑偏移 → (5,-5)，{len(m_idx)} 层同步")
 
             # 选「无」→ 关闭
             tog._mount_combo.setCurrentIndex(0)

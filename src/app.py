@@ -149,6 +149,9 @@ class MainWindow(QMainWindow):
         self._dressed_mounts: dict[str, str] = self._load_dressed_mount()
         # M28：真正的特效层下标（穿戴的翅膀也算 flat 层，但不需要微调 → 排除）
         self._fx_layer_indices: set[int] = set()
+        # M54b：坐骑层下标（整组同移偏移）与偏移记忆 token
+        self._mount_layer_indices: set[int] = set()
+        self._mount_offset_token: str = ""
         self._layer_scales: dict[int, float] = {}        # M48：层缩放 {层下标: 系数}
         self._export_worker: ExportWorker | BatchExportWorker | None = None   # M45：正在进行的导出（同一时间只做一个）
         self._export_progress: QProgressDialog | None = None                 # M45：批量导出的进度条
@@ -341,6 +344,7 @@ class MainWindow(QMainWindow):
         self.anim_view.set_matrix_widget(self.matrix)
         self.anim_view.part_toggles_signal().connect(self._on_part_toggled)
         self.anim_view.fx_offset_changed.connect(self._on_fx_offset_changed)
+        self.anim_view.mount_offset_changed.connect(self._on_mount_offset_changed)  # M54b 坐骑偏移
         self.anim_view.layer_scale_changed_signal().connect(self._on_layer_scale_changed)  # M48 层缩放
         self.anim_view.fx_dressed_signal().connect(self._on_fx_dressed)  # M26 穿戴特效
         self.anim_view.wing_dressed_signal().connect(self._on_wing_dressed)  # M28 穿戴翅膀
@@ -1047,11 +1051,21 @@ class MainWindow(QMainWindow):
         if mount_key:
             mg = self._group_by_key(mount_key)
             name = self._look_group_label(mg) if mg is not None else mount_key
-            tip = " ｜ 骑乘动作（ride_idle / ride_run）生效"
+            tip = " ｜ 骑乘动作生效 ｜ Ctrl+Shift+方向键微调位置"
         else:
             name, tip = "无", ""
         gname = self._group.display_name or self._group.key
         self.statusBar().showMessage(f"🐴 套装「{gname}」穿戴坐骑：{name}{tip}", 3000)
+        self._after_matrix_change()
+
+    def _on_mount_offset_changed(self, token: str, dx: int, dy: int) -> None:
+        """M54b：坐骑偏移微调回调：保存到 QSettings 并刷新 A/B 区显示。"""
+        grp_key, sep, mount_key = token.rpartition("|")
+        if sep:
+            self._set_mount_offset(grp_key, mount_key, dx, dy)
+        self.statusBar().showMessage(
+            f"🐴 坐骑偏移 → ({dx:+d}, {dy:+d}) ｜ 提示：Ctrl+Shift+方向键微调", 3000)
+        # 坐骑偏移同时影响 A 区每格缩略图和 B 区动画，走完整刷新（同层缩放 M48）
         self._after_matrix_change()
 
     def _on_fx_offset_changed(self, part_key: str, dx: int, dy: int) -> None:
@@ -1413,7 +1427,7 @@ class MainWindow(QMainWindow):
             store = getattr(self, f"_dressed_{slot}")
             if key in store:
                 dressed[slot] = store[key]
-        return compose.LookConfig(
+        look = compose.LookConfig(
             dressed_look=dressed,
             wing=self._dressed_wings.get(key, ""),
             fx=self._dressed_fx.get(key, ""),
@@ -1422,6 +1436,12 @@ class MainWindow(QMainWindow):
             fx_offset_of=self._get_fx_offset,
             layer_scale_of=self._get_layer_scale,
         )
+        if grp is not None:
+            # M54b：坐骑整组偏移按「主角组 × 坐骑组」记忆
+            mg = compose.resolve_mount(grp, look, self._compose_ctx())
+            if mg is not None:
+                look.mount_offset = self._get_mount_offset(grp.key, mg.key)
+        return look
 
     def _layers_for_current(self) -> tuple[
         list[list[Path]], list[bool], dict[int, tuple[int, int]], list[str]
@@ -1440,11 +1460,16 @@ class MainWindow(QMainWindow):
         direction, action = self.matrix.current()
         if not direction or not action:
             self._layer_scales = {}
+            self._fx_layer_indices = set()
+            self._mount_layer_indices = set()
+            self._mount_offset_token = ""
             return [], [], {}, []
         target = self._part if self._part is not None else self._group
         stack = compose.build_stack(target, direction, action,
                                     self._look_for(self._group), self._compose_ctx())
         self._fx_layer_indices = stack.fx_layer_indices
+        self._mount_layer_indices = stack.mount_layer_indices   # M54b：坐骑层偏移目标
+        self._mount_offset_token = stack.mount_offset_token
         self._layer_scales = stack.layer_scales          # M48：层缩放
         return stack.as_tuple()
 
@@ -1557,6 +1582,20 @@ class MainWindow(QMainWindow):
         self._settings.setValue(f"layering/fx_offset/{key}", f"{dx},{dy}")
         self._settings.sync()
 
+    def _get_mount_offset(self, grp_key: str, mount_key: str) -> tuple[int, int]:
+        """M54b：读取「主角组 × 坐骑组」的坐骑整组偏移，默认 (0,0)。"""
+        val = self._settings.value(f"layering/mount_offset/{grp_key}|{mount_key}", "0,0", type=str)
+        try:
+            dx, dy = val.split(",")
+            return int(dx.strip()), int(dy.strip())
+        except (ValueError, AttributeError):
+            return 0, 0
+
+    def _set_mount_offset(self, grp_key: str, mount_key: str, dx: int, dy: int) -> None:
+        """M54b：保存「主角组 × 坐骑组」的坐骑整组偏移到 QSettings。"""
+        self._settings.setValue(f"layering/mount_offset/{grp_key}|{mount_key}", f"{dx},{dy}")
+        self._settings.sync()
+
     # ---------------- M48：层缩放（只缩小，轴心 = 该层原始画布中心）----------------
     _SCALE_MIN, _SCALE_MAX = 0.10, 1.00
 
@@ -1656,6 +1695,9 @@ class MainWindow(QMainWindow):
         self.anim_view.set_fx_part_keys(part_keys)
         # M28：告知画布哪些层是真特效（Ctrl+方向键微调目标），穿戴翅膀会被排除
         self.anim_view.set_fx_layer_indices(self._fx_layer_indices)
+        # M54b：坐骑层整组偏移目标（Ctrl+Shift+方向键，或没有特效时 Ctrl+方向键）
+        self.anim_view.set_mount_layer_indices(self._mount_layer_indices,
+                                               self._mount_offset_token)
         self.anim_view.show_sequence(layers, flat_mask, fx_offsets,
                                      canvas_align=self._canvas_align,
                                      layer_scales=self._layer_scales)
