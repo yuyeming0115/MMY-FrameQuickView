@@ -44,7 +44,8 @@ def main():
     try:
         build_tree(tmp)
         app = QApplication.instance() or QApplication([])
-        settings = QSettings("MMY", "FrameQuickView")
+        from tests._settings_isolation import isolate_settings
+        settings = isolate_settings("m39")()   # 临时 ini（不碰真实注册表）
         snap_keys = ["display/canvas_align", "layout/splitter", "layout/panes",
                      "last/folder", "last/selection", "layering/hidden_parts"]
         saved_qs = {}

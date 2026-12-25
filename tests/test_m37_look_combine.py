@@ -90,7 +90,8 @@ def main():
 
         print("== 3~5. 组视图形象组合（offscreen） ==")
         app = QApplication.instance() or QApplication([])
-        settings = QSettings("MMY", "FrameQuickView")
+        from tests._settings_isolation import isolate_settings
+        settings = isolate_settings("m37")()   # 临时 ini（不碰真实注册表）
         snap_keys = ["last/folder", "last/selection", "checks/fills",
                      "display/layer_panel", "layering/hidden_parts"]
         saved_qs = {k: settings.value(k) for k in snap_keys}

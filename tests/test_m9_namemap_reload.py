@@ -5,6 +5,9 @@ import sys
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, '.')
 
+from tests._settings_isolation import isolate_settings
+_S = isolate_settings("m9")
+
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer, QSettings
 from pathlib import Path
@@ -44,7 +47,7 @@ print('=== 中文名查中 ===')
 for h in hits:
     print(f'  {h!r}')
 
-s = QSettings('MMY', 'FrameQuickView')
+s = _S()
 print()
 print('after simulation:')
 print(f'  last_map_file: {s.value("last_map_file", "", type=str)!r}')

@@ -9,6 +9,9 @@ from PySide6.QtCore import Qt, QPointF
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
+from tests._settings_isolation import isolate_settings
+_S = isolate_settings("m8")
+
 
 def mouse_event(t: int, pos: QPointF, btn=Qt.LeftButton) -> QMouseEvent:
     return QMouseEvent(t, pos, pos, btn, btn if t == 4 else Qt.NoButton, Qt.NoModifier)
@@ -17,10 +20,9 @@ def mouse_event(t: int, pos: QPointF, btn=Qt.LeftButton) -> QMouseEvent:
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
 
-    # 恢复匹配表路径到 QSettings，模拟用户上次成功状态
-    from PySide6.QtCore import QSettings
+    # 恢复匹配表路径到 QSettings，模拟用户上次成功状态（临时 ini 隔离）
     test_path = Path(r'E:/XYJProject/美术资源/动画序列帧/ID-角色-名字匹配表.txt')
-    s = QSettings('MMY', 'FrameQuickView')
+    s = _S()
     if test_path.exists():
         s.setValue('last_map_file', str(test_path))
         s.sync()
@@ -92,7 +94,7 @@ def main() -> int:
     print(f'[6] click at ({click_pos.x():.0f},{click_pos.y():.0f}) -> slot: {canvas._slot_dir_at(click_pos)}')
 
     # === 清理 ===
-    s2 = QSettings('MMY', 'FrameQuickView')
+    s2 = _S()
     s2.remove('last_map_file')
     s2.sync()
     print('[OK] cleanup done')

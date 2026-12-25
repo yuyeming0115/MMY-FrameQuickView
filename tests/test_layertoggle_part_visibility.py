@@ -30,11 +30,9 @@ from src.core.template import load_templates  # noqa: E402
 
 _APP = QApplication.instance() or QApplication([])
 
-# ⚠ QSettings 直写注册表（HKCU\Software\MMY\FrameQuickView），测试内
-# 情况 D 的 sig.emit 会触发真实槽 _on_part_toggled 回写 layering/hidden_parts。
-# 采用「前后清零」而非备份还原：还原会把外部脏值原样写回（自锁污染），
-# 清零则无论输入状态如何，测试后该 key 一定干净。
-_REAL = QSettings("MMY", "FrameQuickView")
+# 隔离到临时 ini（并重定向 MainWindow），不改真实注册表
+from tests._settings_isolation import isolate_settings  # noqa: E402
+_REAL = isolate_settings("layertoggle")()
 _REAL.remove("layering/hidden_parts")
 _REAL.sync()
 

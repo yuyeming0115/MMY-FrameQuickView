@@ -12,6 +12,9 @@ import os, sys
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, '.')
 
+from tests._settings_isolation import isolate_settings
+_S = isolate_settings("m10_left")
+
 from pathlib import Path
 from PySide6.QtCore import Qt, QSettings
 from PySide6.QtWidgets import QApplication
@@ -22,7 +25,7 @@ def main() -> int:
 
     # 恢复 QSettings 避免弹 QFileDialog
     test_path = Path(r'E:/XYJProject/美术资源/动画序列帧/ID-角色-名字匹配表.txt')
-    s = QSettings('MMY', 'FrameQuickView')
+    s = _S()
     if test_path.exists():
         s.setValue('last_map_file', str(test_path))
         s.sync()
@@ -115,7 +118,7 @@ def main() -> int:
     print(f'[8] at pl=320: col0={col_w_320}px, longest label ~{px}px → {"OK 装得下" if col_w_320 >= px else "可能仍截断"}')
 
     # === 清理 ===
-    s2 = QSettings('MMY', 'FrameQuickView')
+    s2 = _S()
     s2.remove('last_map_file')
     s2.sync()
     print('\n[OK] cleanup done')

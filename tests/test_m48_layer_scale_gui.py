@@ -37,8 +37,9 @@ from src.core.template import load_templates  # noqa: E402
 
 _APP = QApplication.instance() or QApplication([])
 
-# ⚠ 这个测试会通过 _on_layer_scale_changed 写真实注册表，跑完把自己写的清掉
-_REAL = QSettings("MMY", "FrameQuickView")
+# 隔离到临时 ini（并重定向 MainWindow），不改真实注册表
+from tests._settings_isolation import isolate_settings  # noqa: E402
+_REAL = isolate_settings("m48gui")()
 _REAL.beginGroup("layering/layer_scale")
 _DIRTY = list(_REAL.childKeys())
 _REAL.endGroup()

@@ -51,9 +51,8 @@ def main():
     a, b, c = tmp / "50112151_a", tmp / "50112151_b", tmp / "50112151_c"
     fa, fb, fc = tmp / "50112151_f", tmp / "50112151_b", tmp / "50112151_c"
 
-    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp / "settings"))
-    QSettings.setDefaultFormat(QSettings.IniFormat)
-    S = lambda: QSettings("MMY", "FrameQuickView")
+    from tests._settings_isolation import isolate_settings
+    S = isolate_settings("m30")   # 临时 ini；同时重定向 MainWindow（不碰真实注册表）
     S().clear()
 
     w = MainWindow()

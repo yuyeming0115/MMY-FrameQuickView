@@ -620,6 +620,19 @@ class _AnimCanvas(QLabel):
             painter.drawText(rect, Qt.AlignCenter, d)
 
 
+class _NoWheelCombo(QComboBox):
+    """M54b：屏蔽鼠标滚轮切换选项的 QComboBox（穿戴下拉框用）。
+
+    右栏「显示层 / 穿戴」是可滚动的长面板：滚轮经过下拉框时，QComboBox 默认
+    会直接改选项，导致滚动面板时误穿/误关特效、翅膀、坐骑等资源（实测反馈）。
+    这里让滚轮事件不被接受（ignore），Qt 会把它冒泡给父级滚动区正常滚动面板；
+    要改选项请点击展开下拉选择（键盘上下键仍可用）。
+    """
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 class PartToggles(QFrame):
     """B 区右侧悬浮的逐部件显隐 toggle 列表（组视图）。
 
@@ -634,6 +647,7 @@ class PartToggles(QFrame):
     fx_dressed = Signal(str)      # M26：穿戴特效 key（"" = 不穿戴）
     wing_dressed = Signal(str)    # M28：穿戴翅膀 key（"" = 不穿戴）
     look_dressed = Signal(str, str)  # M38：(部位槽位 body/hair/weapon, 形象组 key；"" = 脱下)
+    mount_dressed = Signal(str)    # M54：穿戴坐骑组 key（"" = 不穿/关闭）
     scale_changed = Signal(str, float)  # M48：(部件 key, 缩放系数) 右键菜单改了层缩放
 
     def __init__(self, parent=None):
@@ -659,7 +673,7 @@ class PartToggles(QFrame):
             label = QLabel(caption)
             label.setStyleSheet("color: #96A1AD; font-size: 13px; letter-spacing: 1px;")
             outer.addWidget(label)
-            combo = QComboBox()
+            combo = _NoWheelCombo()
             combo.setFixedHeight(24)
             combo.setStyleSheet(
                 "QComboBox { background: #2A2E33; border: 1px solid #3A3F46; border-radius: 4px;"
@@ -683,6 +697,9 @@ class PartToggles(QFrame):
             "穿戴头发", lambda i: self.look_dressed.emit("hair", self._hair_combo.itemData(i) or ""))
         self._weapon_label, self._weapon_combo = add_wear_row(
             "穿戴武器", lambda i: self.look_dressed.emit("weapon", self._weapon_combo.itemData(i) or ""))
+        # M54：穿戴坐骑——骑乘动作（ride_idle / ride_run）时叠所选坐骑，选「无」= 关闭
+        self._mount_label, self._mount_combo = add_wear_row(
+            "穿戴坐骑", lambda i: self.mount_dressed.emit(self._mount_combo.itemData(i) or ""))
 
         # 按钮列表滚动区：高度受限时出现滚动条，按钮不再溢出裁剪
         self._scroll = QScrollArea()
@@ -752,6 +769,10 @@ class PartToggles(QFrame):
         """M38：设置「穿戴武器」下拉框。"""
         self._set_wear_library(self._weapon_label, self._weapon_combo, items, current)
 
+    def set_mount_library(self, items: list[tuple[str, str]], current: str = "") -> None:
+        """M54：设置「穿戴坐骑」下拉框。items = [(坐骑组 key, 显示名), ...]。"""
+        self._set_wear_library(self._mount_label, self._mount_combo, items, current)
+
     def _on_fx_changed(self, index: int) -> None:
         """特效下拉框切换 → 发出穿戴信号（重建期间被 blockSignals 屏蔽）。"""
         if index < 0:
@@ -800,13 +821,15 @@ class PartToggles(QFrame):
     def wear_selector_count(self) -> int:
         """M28：可见的穿戴下拉框数量（供 _reposition_toggles 计算面板高度）。"""
         return sum(1 for c in (self._fx_combo, self._wing_combo, self._body_combo,
-                               self._hair_combo, self._weapon_combo) if c.isVisible())
+                               self._hair_combo, self._weapon_combo,
+                               self._mount_combo) if c.isVisible())
 
     def wear_selector_hint_width(self) -> int:
         """M28：可见穿戴下拉框的最大建议宽度（供 _reposition_toggles 算面板宽度）。"""
         ws = [c.sizeHint().width() for c in (self._fx_combo, self._wing_combo,
                                              self._body_combo, self._hair_combo,
-                                             self._weapon_combo) if c.isVisible()]
+                                             self._weapon_combo,
+                                             self._mount_combo) if c.isVisible()]
         return max(ws) if ws else 0
 
     def set_parts(self, parts: dict[str, str], hidden: set[str],
@@ -910,6 +933,7 @@ class AnimView(QFrame):
     frame_clicked = Signal(int)  # B 区点击当前帧时发出（与 A 区保持一致）
     direction_overlay_clicked = Signal(str)  # 画布内点击/拖拽某方向热区时发出（等同按钮矩阵的方向点击）
     fx_offset_changed = Signal(str, int, int)  # (part_key, dx, dy) 特效偏移微调
+    mount_offset_changed = Signal(str, int, int)  # M54b：(记忆token, dx, dy) 坐骑整组偏移微调
     layer_panel_toggled = Signal(bool)  # M36.2：显示层面板开关变化（上层持久化用）
     export_requested = Signal()  # M45：点了「⤓ 导出」按钮（具体导出由主窗口负责）
     frame_changed = Signal(int)  # M44.2b：画布换到了第几帧（胶片条据此画金色框）
@@ -1142,6 +1166,9 @@ class AnimView(QFrame):
         # M28：真正的特效层索引。穿戴的翅膀 flat_mask 也是 True（需居中对齐），
         # 但按 (方向,动作) 取帧、对齐本就准确，不参与 Ctrl+方向键偏移微调。
         self._fx_layer_indices: set[int] = set()
+        # M54b：可微调的坐骑层（整个坐骑组同移）及偏移记忆 token
+        self._mount_layer_indices: set[int] = set()
+        self._mount_offset_token: str = ""
         self.setFocusPolicy(Qt.StrongFocus)          # 接收键盘事件
         # 微调防抖：连续按键合并为一次刷新（避免每次都重新解码全部帧导致卡顿）
         self._fx_debounce = QTimer(self)
@@ -1149,6 +1176,7 @@ class AnimView(QFrame):
         self._fx_debounce.setInterval(180)           # 180ms 内的连续按键合并
         self._fx_debounce.timeout.connect(self._flush_fx_offset)
         self._pending_fx: tuple[str, int, int] | None = None
+        self._pending_mount: tuple[str, int, int] | None = None
 
     # ---------------- 公共 API ----------------
     def sizeHint(self) -> QSize:
@@ -1222,7 +1250,7 @@ class AnimView(QFrame):
         tog.setMaximumWidth(16777215)                 # 取消浮动时 setFixedSize 留下的固定宽度
         # 下拉框按内容自动撑宽会把右栏撑出横向滚动，改成「最少显示 8 个字、多余的省略」
         for combo in (tog._fx_combo, tog._wing_combo, tog._body_combo,
-                      tog._hair_combo, tog._weapon_combo):
+                      tog._hair_combo, tog._weapon_combo, tog._mount_combo):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(8)
         self._dock_placeholder = QLabel("当前选中的是单个部件，没有可开关的叠层。\n（在左栏点组头，可看叠层和穿戴效果）")
@@ -1306,25 +1334,33 @@ class AnimView(QFrame):
         """
         self._fx_layer_indices = set(indices)
 
-    def keyPressEvent(self, event) -> None:
-        """Ctrl+方向键：微调特效层偏移（每次 5px，防抖刷新）。
+    def set_mount_layer_indices(self, indices: set[int], token: str = "") -> None:
+        """M54b：标记可微调的坐骑层（整组同移）与偏移记忆 token。"""
+        self._mount_layer_indices = set(indices)
+        self._mount_offset_token = token
 
+    def _nudge_mount(self, dx: int, dy: int) -> None:
+        """M54b：坐骑整组同移 (dx, dy)，并入队防抖保存。"""
+        if not self._mount_layer_indices:
+            return
+        idx0 = min(self._mount_layer_indices)
+        old = self._fx_offsets.get(idx0, (0, 0))
+        new = (old[0] + dx, old[1] + dy)
+        for i in self._mount_layer_indices:
+            self._fx_offsets[i] = new
+        self._pending_mount = (self._mount_offset_token, new[0], new[1])
+        self._fx_debounce.start()
+
+    def keyPressEvent(self, event) -> None:
+        """Ctrl+方向键 / Ctrl+Shift+方向键：微调层偏移（每次 5px，防抖刷新）。
+
+        - Ctrl+方向键：微调特效层（M26）；当前没有可调特效层时改为微调坐骑（M54b）
+        - Ctrl+Shift+方向键：微调坐骑整组（M54b，影子/ride_back/ride_front 同移）
         防抖机制：按键只更新本地偏移值并入队，180ms 后才真正触发重绘/重新合成。
         避免连续按键时每次都重新解码全部帧（20帧特效场景会明显卡顿）。
         """
         if (event.modifiers() & Qt.ControlModifier and
                 event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)):
-            # M28：优先定位真正的特效层——穿戴的翅膀 flat_mask 也是 True
-            #（需居中对齐），但它按 (方向,动作) 取帧、对齐本就准确，不参与微调。
-            fx_idx = min(self._fx_layer_indices) if self._fx_layer_indices else None
-            if fx_idx is None:
-                for i, is_flat in enumerate(self._flat_mask):
-                    if is_flat:
-                        fx_idx = i
-                        break
-            if fx_idx is None or fx_idx >= len(self._fx_part_keys):
-                super().keyPressEvent(event)
-                return
             step = 5
             dx, dy = 0, 0
             key = event.key()
@@ -1336,6 +1372,25 @@ class AnimView(QFrame):
                 dy = -step
             elif key == Qt.Key_Down:
                 dy = step
+            shift = bool(event.modifiers() & Qt.ShiftModifier)
+            if shift and self._mount_layer_indices:
+                self._nudge_mount(dx, dy)
+                return
+            # M28：优先定位真正的特效层——穿戴的翅膀 flat_mask 也是 True
+            #（需居中对齐），但它按 (方向,动作) 取帧、对齐本就准确，不参与微调。
+            fx_idx = min(self._fx_layer_indices) if self._fx_layer_indices else None
+            if fx_idx is None and not self._fx_layer_indices and self._mount_layer_indices:
+                # M54b：没有真正可调的特效层时，Ctrl+方向键直接调坐骑
+                self._nudge_mount(dx, dy)
+                return
+            if fx_idx is None:
+                for i, is_flat in enumerate(self._flat_mask):
+                    if is_flat:
+                        fx_idx = i
+                        break
+            if fx_idx is None or fx_idx >= len(self._fx_part_keys):
+                super().keyPressEvent(event)
+                return
             # 更新本地偏移（立即生效于后续合成）
             old = self._fx_offsets.get(fx_idx, (0, 0))
             new = (old[0] + dx, old[1] + dy)
@@ -1349,11 +1404,14 @@ class AnimView(QFrame):
 
     def _flush_fx_offset(self) -> None:
         """防抖到期：真正发出偏移变更信号（触发保存 + 重新合成）。"""
-        if self._pending_fx is None:
-            return
-        key_name, dx, dy = self._pending_fx
-        self._pending_fx = None
-        self.fx_offset_changed.emit(key_name, dx, dy)
+        if self._pending_fx is not None:
+            key_name, dx, dy = self._pending_fx
+            self._pending_fx = None
+            self.fx_offset_changed.emit(key_name, dx, dy)
+        if self._pending_mount is not None:
+            token, dx, dy = self._pending_mount
+            self._pending_mount = None
+            self.mount_offset_changed.emit(token, dx, dy)
 
     def _reposition_toggles(self) -> None:
         """显示层靠右上角；高度超出宿主时限制并交由内部滚动。"""
@@ -1435,6 +1493,15 @@ class AnimView(QFrame):
     def set_weapon_library(self, items: list[tuple[str, str]], current: str = "") -> None:
         """M38：把可穿戴的武器（weapon）形象组灌进下拉框。"""
         self._toggles.set_weapon_library(items, current)
+        self._reposition_toggles()
+
+    def mount_dressed_signal(self):
+        """M54：暴露 mount_dressed 信号供上层连接（穿戴坐骑切换）。"""
+        return self._toggles.mount_dressed
+
+    def set_mount_library(self, items: list[tuple[str, str]], current: str = "") -> None:
+        """M54：把可穿戴的坐骑组列表灌进「穿戴坐骑」下拉框；空列表则隐藏。"""
+        self._toggles.set_mount_library(items, current)
         self._reposition_toggles()
 
     def show_sequence(

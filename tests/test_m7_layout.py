@@ -8,6 +8,9 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
+from tests._settings_isolation import isolate_settings
+_S = isolate_settings("m7")
+
 
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
@@ -15,10 +18,10 @@ def main() -> int:
     # === 1: QSettings 持久化 ===
     test_path = Path(r'E:/XYJProject/美术资源/动画序列帧/ID-角色-名字匹配表.txt')
     assert test_path.exists(), "测试用匹配表缺失"
-    s = QSettings('MMY', 'FrameQuickView')
+    s = _S()
     s.setValue('last_map_file', str(test_path))
     s.sync()
-    s2 = QSettings('MMY', 'FrameQuickView')
+    s2 = _S()
     rv = s2.value('last_map_file')
     print(f'[1] QSettings roundtrip ok: {rv == str(test_path)}')
     s2.remove('last_map_file')    # 测试完清理
@@ -62,7 +65,7 @@ def main() -> int:
     print(f'[3] expect contains 「天命男（扇）」')
 
     # 清理：清掉 QSettings 中我们写的值（避免污染用户配置）
-    s3 = QSettings('MMY', 'FrameQuickView')
+    s3 = _S()
     s3.remove('last_map_file')
     s3.sync()
     print('[OK] cleanup')

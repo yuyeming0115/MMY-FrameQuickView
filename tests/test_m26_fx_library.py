@@ -18,6 +18,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests._settings_isolation import isolate_settings  # noqa: E402
+_ISOLATED = isolate_settings("m26")
+
 from PIL import Image
 
 from src.core.scanner import scan_root

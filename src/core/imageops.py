@@ -178,6 +178,8 @@ def composite_layers(
       若逐帧用自己的 bbox 尺寸居中，特效动画会因各帧轮廓大小不同而抖动。
     - **bbox_cache**：预计算的 {path: bbox}，避免每帧重复打开图片文件
     - **特效层**最终偏移 = 层整体居中基准 + 帧内相对位置 + fx_offsets 用户微调
+    - **fx_offsets 也作用于普通层**（M54b 坐骑整组偏移）：普通层在画布坐标基础上加 (dx, dy)，
+      无偏移的层完全走原有路径、逐像素不变
     - **full_canvas**（画布对齐 M34）：普通层直接整张贴到 (0,0)，不查也不需要 bbox。
       该模式下 bbox=(0,0,w,h) 且 anchor=画布中心 → shift 恒为 0，于是
       「裁到 lb 再贴到 (lb[0], lb[1])」与「整张贴到 (0,0)」逐像素等价，
@@ -232,6 +234,8 @@ def composite_layers(
     for idx, p in enumerate(frame_paths):
         if p is None:
             continue
+        # 层偏移：特效层是「居中后微调」，普通层是「画布坐标平移」（M54b 坐骑）
+        udx, udy = (fx_offsets or {}).get(idx, (0, 0))
         # M48：层缩放。必须在 full_canvas 快速路径之前拦截——画布对齐模式下普通层
         # 在下面直接贴 (0,0) 就 continue 了，根本到不了 bbox / 偏移逻辑。
         s = (layer_scales or {}).get(idx, 1.0)
@@ -253,11 +257,16 @@ def composite_layers(
                     im = Image.open(p).convert("RGBA").crop(lb)
                 im, new_tl = scale_about(im, pivot, s, top_left=(lb[0], lb[1]))
             _paste_clipped(canvas, im,
-                           (new_tl[0] - bbox[0] + shift_x, new_tl[1] - bbox[1] + shift_y))
+                           (new_tl[0] - bbox[0] + shift_x + udx,
+                            new_tl[1] - bbox[1] + shift_y + udy))
             continue
         if not _is_flat_layer(idx) and full_canvas and not hasattr(p, "get_cropped_image"):
             # 画布对齐的普通层：整张贴到 (0,0)，无需 bbox（见 full_canvas 说明）
-            canvas.alpha_composite(Image.open(p).convert("RGBA"), (0, 0))
+            im = Image.open(p).convert("RGBA")
+            if udx == 0 and udy == 0:
+                canvas.alpha_composite(im, (0, 0))
+            else:
+                _paste_clipped(canvas, im, (udx, udy))
             continue
         lb = _get_bbox(p)
         if lb is None:
@@ -271,7 +280,6 @@ def composite_layers(
             # 特效层：以「该层跨帧并集 bbox」为锚点整体居中，帧间保持原始相对位置。
             # ⚠ 不能用每帧自己的 bbox 尺寸居中：特效动画各帧轮廓大小不同，
             #    逐帧居中会导致整体左右/上下抖动（与图片软件播放效果不一致）。
-            udx, udy = (fx_offsets or {}).get(idx, (0, 0))
             lu = (layer_union or {}).get(idx)
             if lu is not None:
                 lu_w, lu_h = lu[2] - lu[0], lu[3] - lu[1]
@@ -285,7 +293,7 @@ def composite_layers(
                 fw, fh = im.size
                 off = (cx - fw // 2 + udx, cy - fh // 2 + udy)
         else:
-            # 普通层：原始 bbox 偏移 + 固定居中偏移
-            off = (lb[0] - bbox[0] + shift_x, lb[1] - bbox[1] + shift_y)
+            # 普通层：原始 bbox 偏移 + 固定居中偏移 + 手动平移（M54b 坐骑）
+            off = (lb[0] - bbox[0] + shift_x + udx, lb[1] - bbox[1] + shift_y + udy)
         canvas.alpha_composite(im, off)
     return canvas

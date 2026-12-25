@@ -51,6 +51,18 @@
   - 分类 chips 行加品质筛选胶囊 `👑 红卡 (N)` / `◆ 橙卡 (N)`（与分类/搜索 AND）
   - 组头右键 `设为红卡 / 橙卡 / 普通` 改名单，覆写存本工具 QSettings `rarity/overrides/<res_id>`
     （`normal` = 显式设为普通；改回默认名单则删覆写）
+- **穿戴坐骑开关与切换（M54）**：右栏「显示层 / 穿戴」新增「穿戴坐骑」下拉（模块化主角可见）：
+  `无` + 全部坐骑组（含 `ride_front`/`ride_back` 的常规组，排除套装/变体/特效）；
+  未选择时保持旧行为自动使用默认坐骑（扫描顺序第一个坐骑组），选「无」关闭，选其他坐骑切换；
+  仅在骑乘动作 `ride_idle` / `ride_run` 生效；按主角组 key 记忆（QSettings
+  `layering/dressed_mount/{组key}`，空串 = 明确关闭）；预览与导出共用同一套配方。
+  坐骑位置可调：`Ctrl+Shift+方向键` 整组微调（无特效层时 `Ctrl+方向键` 也可），
+  按「主角组 × 坐骑组」记 QSettings `layering/mount_offset/{组key}|{坐骑key}`。
+  穿戴下拉统一屏蔽鼠标滚轮（防右栏滚动误切选项；滚轮仍滚动面板）
+- **坐骑方向化层序（M55）**：坐骑相对主角的遮挡顺序随方向变化（`compose._mount_layer_rank`）：
+  S/SE 默认 `ride_back → body/hair/weapon → ride_front`；N/NW 前后对调
+  `ride_front → 人物 → ride_back`；E 坐骑两层都在人物下 `ride_back → ride_front → 人物`。
+  只影响「主角+坐骑」叠加；坐骑单独查看仍按模板层序
 
 ## 技术栈
 
@@ -256,6 +268,20 @@ MMY-FrameQuickView/
 - PR 创建完成后，必须询问用户：「PR 已创建，是否合并入 main 分支？」
 - 用户确认后才执行合并操作
 - 合并后及时更新相关开发文档
+
+### 测试 QSettings 隔离（必读，2026-12-22 事故）
+
+- ⚠ Qt6 在 Windows 上：`QSettings("MMY", "FrameQuickView")` 双参构造**固定走注册表**
+  （NativeFormat）；`QSettings.setDefaultFormat(IniFormat)` / `setPath(IniFormat, ...)`
+  对它无效。测试里直接 `.clear()` / 写值会改用户的真实配置（曾清空快捷钉固目录、布局等）。
+- 所有 GUI/设置相关测试统一用 `tests/_settings_isolation.py`：
+  ```python
+  from tests._settings_isolation import isolate_settings
+  S = isolate_settings("mXX")    # 临时 ini + 重定向 src.app.QSettings
+  settings = S()                 # 断言/清空只动临时 ini
+  win = MainWindow()
+  ```
+  不要在测试里直接写 `QSettings("MMY", "FrameQuickView")`。
 
 ### Git 操作注意事项（本机环境）
 
