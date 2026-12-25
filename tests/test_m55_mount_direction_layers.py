@@ -3,8 +3,7 @@
 
 美术分层按视角遮挡绘制，固定一套层序会出错；正确规则：
 - S / SE（及默认方向）：ride_back → body/hair/weapon → ride_front（模板默认）
-- N / NW：ride_front → body/hair/weapon → ride_back（前后对调，背影时坐骑后层盖人物）
-- E：ride_back → ride_front → body/hair/weapon（坐骑两层都在人物之下）
+- E / N / NW：ride_back → ride_front → body/hair/weapon（坐骑两层都在人物之下）
 只影响「主角 + 坐骑」叠加；坐骑自己单独查看仍按模板层序（ride_back < ride_front）。
 
 运行：python tests/test_m55_mount_direction_layers.py
@@ -60,12 +59,9 @@ def main():
             if d in ("S", "SE"):
                 assert pos["603001_ride_back"] < pos["body"] < pos["hair"] < pos["weapon"] \
                     < pos["603001_ride_front"], f"[{d}] S/SE 应 back < 人物 < front: {keys}"
-            elif d in ("N", "NW"):
-                assert pos["603001_ride_front"] < pos["body"] < pos["hair"] < pos["weapon"] \
-                    < pos["603001_ride_back"], f"[{d}] N/NW 应 front < 人物 < back: {keys}"
             else:
                 assert pos["603001_ride_back"] < pos["603001_ride_front"] < pos["body"] \
-                    < pos["hair"] < pos["weapon"], f"[{d}] E 应 back < front < 人物: {keys}"
+                    < pos["hair"] < pos["weapon"], f"[{d}] E/N/NW 应 back < front < 人物: {keys}"
             print(f"  ✓ {d}: {keys}")
 
         # 坐骑组单独查看不受方向规则影响（仍按模板层序 shadow < ride_back < ride_front）
@@ -78,7 +74,7 @@ def main():
         keys = compose.build_stack(hero, "NW", "ride_idle",
                                    compose.LookConfig(mount="603001"), ctx).part_keys
         pos = {k: i for i, k in enumerate(keys)}
-        assert pos["603001_ride_front"] < pos["body"] < pos["603001_ride_back"], keys
+        assert pos["603001_ride_back"] < pos["603001_ride_front"] < pos["body"], keys
         print("  ✓ 显式选坐骑同样按方向排序")
 
         print("\nALL M55 PASS")
