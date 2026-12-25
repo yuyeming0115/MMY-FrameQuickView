@@ -59,6 +59,10 @@
   坐骑位置可调：`Ctrl+Shift+方向键` 整组微调（无特效层时 `Ctrl+方向键` 也可），
   按「主角组 × 坐骑组」记 QSettings `layering/mount_offset/{组key}|{坐骑key}`。
   穿戴下拉统一屏蔽鼠标滚轮（防右栏滚动误切选项；滚轮仍滚动面板）
+- **坐骑方向化层序（M55）**：坐骑相对主角的遮挡顺序随方向变化（`compose._mount_layer_rank`）：
+  S/SE 默认 `ride_back → body/hair/weapon → ride_front`；N/NW 前后对调
+  `ride_front → 人物 → ride_back`；E 坐骑两层都在人物下 `ride_back → ride_front → 人物`。
+  只影响「主角+坐骑」叠加；坐骑单独查看仍按模板层序
 
 ## 技术栈
 

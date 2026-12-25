@@ -49,6 +49,13 @@ LOOK_SLOTS = ("body", "hair", "weapon")
 # 骑乘动作：导出/预览时自动叠上默认坐骑（旧版导出规范）
 RIDE_ACTIONS = ("ride_idle", "ride_run")
 
+# M55：坐骑相对主角的遮挡顺序随方向变化（美术按视角分层绘制）：
+#   S / SE 及默认方向：ride_back 在下、ride_front 在上（模板 layer_order 原样）
+#   N / NW：前后对调——ride_front 在下、ride_back 在上（看背影，坐骑后层挡住人物）
+#   E：坐骑两层都在人物之下——ride_back → ride_front → body/hair/weapon…
+MOUNT_SWAP_DIRECTIONS = ("N", "NW")
+MOUNT_BELOW_CHAR_DIRECTIONS = ("E",)
+
 
 # =====================================================================
 # 输入输出的数据结构
@@ -390,12 +397,41 @@ def effective_mount_key(grp: "IdGroup", look: LookConfig, ctx: ComposeContext) -
     return mg.key if mg is not None else ""
 
 
+def _mount_layer_rank(part: str, direction: str, tpl) -> int | float:
+    """M55：坐骑部件的方向化层序权重（只处理 ride_front / ride_back）。
+
+    默认返回模板 layer_order 的 rank；按方向做相对调整：
+    - N / NW：把 ride_front 与 ride_back 的模板层位对调（ride_front 垫到人物下、
+      ride_back 盖到人物上）
+    - E：两层都放到 body 之下（ride_back 占 body 前一位，ride_front 占 body 前 0.5）
+    返回 float 允许插在相邻整数 rank 之间；其余部件仍用 Template.layer_rank。
+    """
+    if tpl is None:
+        return 0
+    if part not in ("ride_front", "ride_back"):
+        return tpl.layer_rank(part)
+    order = tpl.layer_order
+    if "ride_front" not in order or "ride_back" not in order:
+        return tpl.layer_rank(part)
+    d = (direction or "").upper()
+    if d in MOUNT_SWAP_DIRECTIONS:
+        swapped = "ride_back" if part == "ride_front" else "ride_front"
+        return order.index(swapped)
+    if d in MOUNT_BELOW_CHAR_DIRECTIONS:
+        if "body" in order:
+            base = order.index("body") - 1
+            return base if part == "ride_back" else base + 0.5
+        return tpl.layer_rank(part)
+    return tpl.layer_rank(part)
+
+
 def _mount_entries(grp, display, direction, action, look, ctx, entries) -> tuple[list, str]:
     """M54：骑乘动作叠当前坐骑（默认 / 用户选择的，或选「无」关闭）。
 
     只在模块化角色（body/hair/weapon）且当前动作确实有角色帧时追加；
     坐骑自己的组（没有 body/hair/weapon）不会再叠坐骑。
-    坐骑部件和角色一起按 layer_order 排序：坐骑影子/ride_back 在下、ride_front 在上。
+    坐骑部件和角色一起按 layer_order 排序，但坐骑前后层相对人物的顺序随方向
+    变化（M55：S/SE 默认、N/NW 对调 ride_back/ride_front、E 两层都压在人物下）。
     返回 (entries, 生效坐骑组 key)；没叠坐骑时 key 为空串。
     """
     if action not in RIDE_ACTIONS or ctx.tpl is None:
@@ -416,7 +452,7 @@ def _mount_entries(grp, display, direction, action, look, ctx, entries) -> tuple
         if p.is_flat:
             rank = (1, len(tpl.layer_order))
         else:
-            rank = (0, tpl.layer_rank(p.part))
+            rank = (0, _mount_layer_rank(p.part, direction, tpl))
         out.append((rank, ad.frames, p.is_flat, p.name, p.name))
     return out, mg.key
 
